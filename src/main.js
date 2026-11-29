@@ -84,6 +84,13 @@ const appLogger = new AppLogger({
   level: isDevMode ? "DEBUG" : "INFO",
   logDir: path.resolve(APP_ROOT, "logs")
 });
+process.on("unhandledRejection", (reason) => {
+  const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
+  appLogger.error("Unhandled Rejection", msg, { alwaysConsole: true });
+});
+process.on("uncaughtException", (err) => {
+  appLogger.error("Uncaught Exception", err?.stack || err?.message || String(err), { alwaysConsole: true });
+});
 
 // Start Main Daemon Instance
 const torrentManager = new TorrentManager({

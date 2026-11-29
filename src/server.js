@@ -10,9 +10,9 @@ import { browseForFolder as defaultBrowseForFolder } from "./platformHelpers.js"
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.resolve(APP_ROOT, "package.json"), "utf8")).version || "1.0.2";
+    return JSON.parse(fs.readFileSync(path.resolve(APP_ROOT, "package.json"), "utf8")).version || "1.0.3";
   } catch {
-    return "1.0.2";
+    return "1.0.3";
   }
 })();
 const upload = multer({ storage: multer.memoryStorage() });

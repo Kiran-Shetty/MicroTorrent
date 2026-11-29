@@ -248,6 +248,13 @@ if (gotSingleLock) {
       level: isDevMode ? "DEBUG" : "INFO",
       logDir
     });
+    process.on("unhandledRejection", (reason) => {
+      const msg = reason instanceof Error ? reason.stack || reason.message : String(reason);
+      appLogger?.error("Unhandled Rejection", msg, { alwaysConsole: true });
+    });
+    process.on("uncaughtException", (err) => {
+      appLogger?.error("Uncaught Exception", err?.stack || err?.message || String(err), { alwaysConsole: true });
+    });
     const notifyIcon = path.resolve(APP_ROOT, "public", "logo.png");
 
     torrentManager = new TorrentManager({

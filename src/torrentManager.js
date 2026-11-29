@@ -255,13 +255,22 @@ export class TorrentManager {
 
       const ok = await utMeta.setMetadata(assembled);
       if (ok) {
-        pool.completed = true;
         pool.chunks.clear();
         this.logger.info("Metadata", `${torrent.infoHash}: assembled metadata across wires (${pool.numPieces} pieces, ${pool.size} B)`);
-        for (const w of torrent.wires || []) {
-          try {
-            w.ut_metadata?.cancel?.();
-          } catch {}
+        if (torrent.metadata) {
+          pool.completed = true;
+          for (const w of torrent.wires || []) {
+            try {
+              w.ut_metadata?.cancel?.();
+            } catch {}
+          }
+        } else {
+          setTimeout(() => {
+            if (!torrent.destroyed && !torrent.metadata && !torrent._resolvingMetadata) {
+              pool.completed = false;
+              this.logger.warn("Metadata", `${torrent.infoHash}: metadata not yet applied after assembly; unlocking pool retry`);
+            }
+          }, 1500).unref?.();
         }
       } else {
         pool.chunks.clear();
@@ -297,6 +306,34 @@ export class TorrentManager {
 
     if (manager.stoppedTorrents.has(torrent.infoHash)) {
       torrent.discovery = null;
+    }
+
+    const origOnMetadata = torrent._onMetadata;
+    if (typeof origOnMetadata === "function") {
+      torrent._onMetadata = async function (metadata) {
+        if (this.metadata || this.destroyed || this._resolvingMetadata) return;
+        this._resolvingMetadata = true;
+        manager.logger.debug("Metadata", `${this.infoHash || "unknown"}: applying parsed metadata`);
+        try {
+          const result = await origOnMetadata.call(this, metadata);
+          if (!this.metadata && !this.destroyed) {
+            manager.logger.warn("Metadata", `${this.infoHash || "unknown"}: _onMetadata finished without setting torrent.metadata`);
+            if (this._metadataPool) this._metadataPool.completed = false;
+          } else if (this.metadata) {
+            for (const w of this.wires || []) {
+              try {
+                w.ut_metadata?.cancel?.();
+              } catch {}
+            }
+          }
+          return result;
+        } catch (err) {
+          if (this._metadataPool) this._metadataPool.completed = false;
+          manager.logger.error("Metadata", `${this.infoHash || "unknown"}: _onMetadata failed: ${err?.message || err}`, { alwaysConsole: true });
+        } finally {
+          this._resolvingMetadata = false;
+        }
+      };
     }
 
     const origStartDiscovery = torrent._startDiscovery;
