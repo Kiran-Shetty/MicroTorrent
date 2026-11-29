@@ -249,24 +249,71 @@ function flashStatus(msg) {
   }, 2500);
 }
 
-let devModeEnabled = false;
+let loggingEnabled = false;
+let loggingLevel = "INFO";
+let loggingFile = "";
 let devLogs = [];
 const btnTabLogs = document.getElementById("btn-tab-logs");
 const logsCountEl = document.getElementById("logs-count");
 const logsListEl = document.getElementById("logs-list");
+const logsCaptureToggle = document.getElementById("logs-capture-toggle");
+const logsMinLevelSelect = document.getElementById("logs-min-level");
 const logsLevelFilter = document.getElementById("logs-level-filter");
+const logsFileHint = document.getElementById("logs-file-hint");
 const btnClearLogs = document.getElementById("btn-clear-logs");
+const statusLogsPill = document.getElementById("status-logs-pill");
+const logsStatusBadge = document.getElementById("logs-status-badge");
 
-function setDevLogsState(enabled, entries = []) {
-  devModeEnabled = Boolean(enabled);
-  if (btnTabLogs) btnTabLogs.style.display = devModeEnabled ? "inline-block" : "none";
-  if (!devModeEnabled) return;
-  devLogs = Array.isArray(entries) ? entries.slice(-500) : [];
+function syncLogsControls() {
+  if (btnTabLogs) btnTabLogs.style.display = "inline-block";
+  if (logsCaptureToggle) logsCaptureToggle.checked = loggingEnabled;
+  if (logsMinLevelSelect) logsMinLevelSelect.value = loggingLevel;
+  if (logsStatusBadge) {
+    logsStatusBadge.textContent = loggingEnabled ? loggingLevel : "Off";
+    logsStatusBadge.style.color = loggingEnabled
+      ? (loggingLevel === "ERROR" ? "var(--accent-red)" : loggingLevel === "WARN" ? "var(--accent-yellow)" : "var(--accent-green)")
+      : "var(--text-muted)";
+  }
+  if (logsFileHint) {
+    logsFileHint.textContent = loggingEnabled
+      ? (loggingFile ? `Writing ${loggingLevel}+ to ${loggingFile}` : `Capturing ${loggingLevel}+ events`)
+      : "Logging is currently off.";
+  }
+}
+
+function applyLoggingState(state = {}) {
+  if (typeof state.loggingEnabled === "boolean") {
+    loggingEnabled = state.loggingEnabled;
+  } else if (typeof state.enabled === "boolean") {
+    loggingEnabled = state.enabled;
+  } else if (typeof state.devMode === "boolean") {
+    loggingEnabled = state.devMode;
+  }
+  if (typeof state.loggingLevel === "string" && state.loggingLevel) {
+    loggingLevel = state.loggingLevel;
+  } else if (typeof state.level === "string" && state.level) {
+    loggingLevel = state.level;
+  }
+  if (typeof state.logFile === "string") {
+    loggingFile = state.logFile;
+  }
+  syncLogsControls();
+}
+
+function setDevLogsState(stateOrEnabled, entries = []) {
+  if (stateOrEnabled && typeof stateOrEnabled === "object") {
+    applyLoggingState(stateOrEnabled);
+  } else {
+    applyLoggingState({ loggingEnabled: Boolean(stateOrEnabled) });
+  }
+  if (Array.isArray(entries)) {
+    devLogs = entries.slice(-500);
+  }
   renderLogsTab(true);
 }
 
 function appendDevLogs(entries) {
-  if (!devModeEnabled || !Array.isArray(entries) || entries.length === 0) return;
+  if (!Array.isArray(entries) || entries.length === 0) return;
   const lastId = devLogs.length > 0 ? devLogs[devLogs.length - 1].id : 0;
   let added = false;
   for (const e of entries) {
@@ -283,7 +330,8 @@ function appendDevLogs(entries) {
 
 function renderLogsTab(forceScrollBottom = false) {
   if (logsCountEl) logsCountEl.textContent = devLogs.length;
-  if (!logsListEl || !devModeEnabled) return;
+  syncLogsControls();
+  if (!logsListEl) return;
 
   const filterLevel = logsLevelFilter ? logsLevelFilter.value : "ALL";
   const nearBottom =
@@ -292,7 +340,10 @@ function renderLogsTab(forceScrollBottom = false) {
 
   const visible = filterLevel === "ALL" ? devLogs : devLogs.filter((e) => e.level === filterLevel);
   if (visible.length === 0) {
-    logsListEl.innerHTML = `<div class="settings-hint">No log entries recorded yet.</div>`;
+    const emptyMsg = loggingEnabled
+      ? `No ${filterLevel === "ALL" ? "" : `${filterLevel} `}log entries recorded yet.`
+      : "Application logging is turned off. Check Capture Logs above (or enable it in Settings) to record events.";
+    logsListEl.innerHTML = `<div class="settings-hint">${escapeHtml(emptyMsg)}</div>`;
     return;
   }
 
@@ -308,16 +359,46 @@ function renderLogsTab(forceScrollBottom = false) {
   }
 }
 
+async function updateLoggingConfig({ enabled, level }) {
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ loggingEnabled: enabled, loggingLevel: level })
+    });
+    if (res.ok) {
+      serverSettings = await res.json();
+      applyLoggingState(serverSettings);
+      await fetchInitialLogs();
+      flashStatus(enabled ? `Logging enabled (${loggingLevel})` : "Logging disabled");
+    }
+  } catch (e) {
+    flashStatus(`Failed to update logging: ${e.message}`);
+  }
+}
+
 async function fetchInitialLogs() {
   try {
     const res = await fetch("/api/logs");
     if (res.ok) {
       const data = await res.json();
-      setDevLogsState(Boolean(data.devMode), data.logs || []);
+      setDevLogsState(data, data.logs || []);
     }
   } catch {}
 }
 
+if (logsCaptureToggle) {
+  logsCaptureToggle.addEventListener("change", () => {
+    const nextLevel = logsMinLevelSelect ? logsMinLevelSelect.value : loggingLevel;
+    updateLoggingConfig({ enabled: logsCaptureToggle.checked, level: nextLevel });
+  });
+}
+if (logsMinLevelSelect) {
+  logsMinLevelSelect.addEventListener("change", () => {
+    const enabled = logsCaptureToggle ? logsCaptureToggle.checked : loggingEnabled;
+    updateLoggingConfig({ enabled, level: logsMinLevelSelect.value });
+  });
+}
 if (logsLevelFilter) {
   logsLevelFilter.addEventListener("change", () => renderLogsTab(true));
 }
@@ -338,11 +419,15 @@ function setupWebSocket() {
     try {
       const data = JSON.parse(event.data);
       if (data.type === "logs-init") {
-        setDevLogsState(Boolean(data.devMode), data.logs || []);
+        setDevLogsState(data, data.logs || []);
       } else if (data.type === "update") {
         torrents = data.torrents;
         if (typeof data.schedulerActive === "boolean") {
           updateSchedulerIndicator(data.schedulerActive);
+        }
+        if (data.loggingState) {
+          applyLoggingState(data.loggingState);
+          renderLogsTab(false);
         }
         if (Array.isArray(data.newLogs)) {
           appendDevLogs(data.newLogs);
@@ -1751,6 +1836,9 @@ const settingsWatchFolderEnabled = document.getElementById("settings-watch-folde
 const settingsWatchFolderPath = document.getElementById("settings-watch-folder-path");
 const settingsWatchFolderAction = document.getElementById("settings-watch-folder-action");
 const settingsWatchFolderTag = document.getElementById("settings-watch-folder-tag");
+const settingsLoggingEnabled = document.getElementById("settings-logging-enabled");
+const settingsLoggingLevel = document.getElementById("settings-logging-level");
+const settingsLogsPath = document.getElementById("settings-logs-path");
 const settingsDownSpeed = document.getElementById("settings-down-speed");
 const settingsUpSpeed = document.getElementById("settings-up-speed");
 const settingsMaxConns = document.getElementById("settings-max-conns");
@@ -1922,6 +2010,15 @@ async function openSettingsModal(initialTab = "general") {
     });
 
     settingsMultiNetwork.checked = Boolean(data.multiNetworkEnabled);
+    if (settingsLoggingEnabled) {
+      settingsLoggingEnabled.checked = Boolean(data.loggingEnabled);
+    }
+    if (settingsLoggingLevel) {
+      settingsLoggingLevel.value = data.loggingLevel || "INFO";
+    }
+    if (settingsLogsPath) {
+      settingsLogsPath.textContent = data.logFile ? `File: ${data.logFile}` : "";
+    }
     if (settingsAutoStopSeeding) {
       settingsAutoStopSeeding.checked = Boolean(data.autoStopOnComplete);
     }
@@ -1946,6 +2043,15 @@ async function openSettingsModal(initialTab = "general") {
 }
 
 document.getElementById("btn-settings").addEventListener("click", () => openSettingsModal("general"));
+if (statusLogsPill) {
+  statusLogsPill.addEventListener("click", () => {
+    const detailsPanel = document.getElementById("details-panel");
+    if (detailsPanel && detailsPanel.style.display === "none") {
+      detailsPanel.style.display = "flex";
+    }
+    if (btnTabLogs) btnTabLogs.click();
+  });
+}
 document.getElementById("status-network-pill").addEventListener("click", () => openSettingsModal("network"));
 if (statusSchedulerPill) {
   statusSchedulerPill.addEventListener("click", () => openSettingsModal("bandwidth"));
@@ -2011,6 +2117,8 @@ document.getElementById("modal-settings-save").addEventListener("click", async (
   const watchFolderPath = settingsWatchFolderPath.value.trim();
   const watchFolderAction = settingsWatchFolderAction.value || "rename";
   const watchFolderTag = settingsWatchFolderTag.value.trim();
+  const loggingEnabledPayload = settingsLoggingEnabled ? settingsLoggingEnabled.checked : loggingEnabled;
+  const loggingLevelPayload = settingsLoggingLevel ? settingsLoggingLevel.value : loggingLevel;
   const notificationsEnabled = settingsNotificationsEnabled.checked;
   const autoStopOnComplete = settingsAutoStopSeeding ? settingsAutoStopSeeding.checked : false;
   const onCompleteAction = settingsOnCompleteAction.value || "none";
@@ -2058,6 +2166,8 @@ document.getElementById("modal-settings-save").addEventListener("click", async (
         scheduler,
         multiNetworkEnabled,
         selectedInterfaces,
+        loggingEnabled: loggingEnabledPayload,
+        loggingLevel: loggingLevelPayload,
         notificationsEnabled,
         onCompleteAction,
         ui
@@ -2066,6 +2176,8 @@ document.getElementById("modal-settings-save").addEventListener("click", async (
     if (res.ok) {
       serverSettings = await res.json();
       applyUiPrefs(ui);
+      applyLoggingState(serverSettings);
+      renderLogsTab(false);
       updateSchedulerIndicator(Boolean(serverSettings.schedulerActive));
       modalSettings.classList.remove("active");
       render();

@@ -42,6 +42,7 @@ let trayUpdateTimer = null;
 let lastTrayTooltip = "";
 let server = null;
 let torrentManager = null;
+let appLogger = null;
 let serverUrl = "";
 let isQuitting = false;
 const pendingInitialSources = [];
@@ -65,7 +66,7 @@ function handleIncomingSource(source) {
   if (!source) return;
   if (torrentManager) {
     torrentManager.addTorrent(source).catch((err) => {
-      console.error("[Incoming Torrent Error]", err.message);
+      appLogger?.error("Incoming Torrent Error", err.message, { alwaysConsole: true });
     });
     showAndFocusWindow();
   } else {
@@ -159,7 +160,7 @@ function createSystemTray() {
         label: "Open Downloads Folder",
         click: () => {
           torrentManager?.openFolder().catch((err) => {
-            console.error("[Tray Open Folder Error]", err.message);
+            appLogger?.error("Tray Open Folder Error", err.message, { alwaysConsole: true });
           });
         }
       },
@@ -168,7 +169,7 @@ function createSystemTray() {
         label: "Pause All Torrents",
         click: () => {
           torrentManager?.pauseAll().catch((err) => {
-            console.error("[Tray Pause All Error]", err.message);
+            appLogger?.error("Tray Pause All Error", err.message, { alwaysConsole: true });
           });
         }
       },
@@ -176,7 +177,7 @@ function createSystemTray() {
         label: "Resume All Torrents",
         click: () => {
           torrentManager?.resumeAll().catch((err) => {
-            console.error("[Tray Resume All Error]", err.message);
+            appLogger?.error("Tray Resume All Error", err.message, { alwaysConsole: true });
           });
         }
       },
@@ -205,7 +206,7 @@ function createSystemTray() {
     }, 5000);
     trayUpdateTimer.unref?.();
   } catch (err) {
-    console.warn("System tray could not be initialized:", err.message);
+    appLogger?.warn("Tray", `System tray could not be initialized: ${err.message}`, { alwaysConsole: true });
     tray = null;
   }
 }
@@ -241,7 +242,12 @@ if (gotSingleLock) {
     const logDir = path.join(userDataDir, "logs");
 
     const isDevMode = detectDevMode(process.argv.slice(1));
-    const appLogger = new AppLogger({ enabled: isDevMode, logDir });
+    appLogger = new AppLogger({
+      enabled: true,
+      devMode: isDevMode,
+      level: isDevMode ? "DEBUG" : "INFO",
+      logDir
+    });
     const notifyIcon = path.resolve(APP_ROOT, "public", "logo.png");
 
     torrentManager = new TorrentManager({
@@ -252,7 +258,7 @@ if (gotSingleLock) {
       logger: appLogger,
       openPathHandler: (target) => {
         shell.openPath(target).then((errMsg) => {
-          if (errMsg) console.warn("[Open Folder Warning]", errMsg);
+          if (errMsg) appLogger?.warn("Open Folder", errMsg, { alwaysConsole: true });
         });
       },
       onTorrentComplete(torrent) {
@@ -297,6 +303,10 @@ if (gotSingleLock) {
 
     const boundPort = await listenWithFallback(server, PREFERRED_PORT);
     serverUrl = `http://127.0.0.1:${boundPort}`;
+    appLogger.info(
+      "App",
+      `MicroTorrent v${app.getVersion()} ready at ${serverUrl} (level=${appLogger.level}${appLogger.logFile ? `, file=${appLogger.logFile}` : ""})`
+    );
 
     createSystemTray();
     createMainWindow(serverUrl);
@@ -304,7 +314,7 @@ if (gotSingleLock) {
     while (pendingInitialSources.length > 0) {
       const src = pendingInitialSources.shift();
       torrentManager.addTorrent(src).catch((err) => {
-        console.error("[Initial Torrent Error]", err.message);
+        appLogger?.error("Initial Torrent Error", err.message, { alwaysConsole: true });
       });
     }
 

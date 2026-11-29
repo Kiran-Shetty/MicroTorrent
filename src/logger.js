@@ -10,22 +10,71 @@ export function detectDevMode(argv = process.argv.slice(2), env = process.env) {
   );
 }
 
+export const LOG_LEVELS = {
+  DEBUG: 0,
+  INFO: 1,
+  WARN: 2,
+  ERROR: 3
+};
+
+export function normalizeLogLevel(level, fallback = "INFO") {
+  const upper = typeof level === "string" ? level.trim().toUpperCase() : "";
+  return Object.prototype.hasOwnProperty.call(LOG_LEVELS, upper) ? upper : fallback;
+}
+
 /**
- * Bounded dev-mode application logger: mirrors structured entries to terminal,
+ * Bounded configurable application logger: mirrors structured entries to console,
  * retains an in-memory ring buffer for the UI Logs tab, and writes to a rotating file.
- * Disabled in normal (non-dev) runs except optional alwaysConsole milestones/errors.
+ * Supports DEBUG, INFO, WARN, and ERROR threshold levels plus runtime toggle.
  */
 export class AppLogger {
   constructor(options = {}) {
+    this.devMode = Boolean(options.devMode ?? options.enabled);
     this.enabled = Boolean(options.enabled);
+    this.level = normalizeLogLevel(options.level, this.devMode ? "DEBUG" : "INFO");
     this.logDir = options.logDir || "";
-    this.logFile = this.enabled && this.logDir ? path.join(this.logDir, "microtorrent.log") : "";
+    this.logFile = "";
     this.maxBytes = options.maxBytes || 5 * 1024 * 1024;
     this.maxEntries = options.maxEntries || 500;
     this.mirrorToConsole = options.mirrorToConsole !== false;
     this.entries = [];
     this._nextId = 0;
     this._dirReady = false;
+    this._syncLogFile();
+  }
+
+  _syncLogFile() {
+    this.logFile = this.enabled && this.logDir ? path.join(this.logDir, "microtorrent.log") : "";
+  }
+
+  configure({ enabled, level, logDir } = {}) {
+    if (typeof enabled === "boolean") {
+      this.enabled = enabled;
+    }
+    if (level !== undefined) {
+      this.level = normalizeLogLevel(level, this.level);
+    }
+    if (typeof logDir === "string") {
+      this.logDir = logDir;
+      this._dirReady = false;
+    }
+    this._syncLogFile();
+    return this.getState();
+  }
+
+  shouldLog(level = "INFO") {
+    if (!this.enabled) return false;
+    const clean = normalizeLogLevel(level, "INFO");
+    return LOG_LEVELS[clean] >= LOG_LEVELS[this.level];
+  }
+
+  getState() {
+    return {
+      enabled: this.enabled,
+      level: this.level,
+      logDir: this.logDir,
+      logFile: this.logFile
+    };
   }
 
   _writeToFile(line) {
@@ -47,17 +96,20 @@ export class AppLogger {
     } catch {}
   }
 
+  _writeToConsole(level, text) {
+    if (level === "ERROR") console.error(text);
+    else if (level === "WARN") console.warn(text);
+    else console.log(text);
+  }
+
   log(level, scope, message, { alwaysConsole = false } = {}) {
-    const cleanLevel = level === "ERROR" || level === "WARN" ? level : "INFO";
+    const cleanLevel = normalizeLogLevel(level, "INFO");
     const cleanScope = String(scope || "App");
     const cleanMsg = String(message ?? "");
 
-    if (!this.enabled) {
+    if (!this.shouldLog(cleanLevel)) {
       if (alwaysConsole) {
-        const text = `[${cleanScope}] ${cleanMsg}`;
-        if (cleanLevel === "ERROR") console.error(text);
-        else if (cleanLevel === "WARN") console.warn(text);
-        else console.log(text);
+        this._writeToConsole(cleanLevel, `[${cleanScope}] ${cleanMsg}`);
       }
       return null;
     }
@@ -79,13 +131,15 @@ export class AppLogger {
     const timeLabel = now.toISOString().slice(11, 23);
     const consoleLine = `[${timeLabel}] [${cleanLevel}] [${cleanScope}] ${cleanMsg}`;
     if (this.mirrorToConsole) {
-      if (cleanLevel === "ERROR") console.error(consoleLine);
-      else if (cleanLevel === "WARN") console.warn(consoleLine);
-      else console.log(consoleLine);
+      this._writeToConsole(cleanLevel, consoleLine);
     }
 
     this._writeToFile(`[${entry.ts}] [${cleanLevel}] [${cleanScope}] ${cleanMsg}`);
     return entry;
+  }
+
+  debug(scope, message, opts) {
+    return this.log("DEBUG", scope, message, opts);
   }
 
   info(scope, message, opts) {

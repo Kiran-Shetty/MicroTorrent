@@ -140,7 +140,7 @@
             <button class="tab-btn" data-tab="pieces">Pieces</button>
             <button class="tab-btn" data-tab="speed">Speed</button>
             <button class="tab-btn" data-tab="trackers">Trackers (<span id="trackers-count">0</span>)</button>
-            <button class="tab-btn" id="btn-tab-logs" data-tab="logs" style="display:none;">Logs (<span id="logs-count">0</span>)</button>
+            <button class="tab-btn" id="btn-tab-logs" data-tab="logs">Logs (<span id="logs-count">0</span>)</button>
           </div>
 
           <div class="tab-content" id="tab-general">
@@ -276,15 +276,26 @@
 
           <div class="tab-content" id="tab-logs" style="display:none;">
             <div class="logs-toolbar">
-              <div style="display:flex; align-items:center; gap: 8px;">
-                <span class="settings-hint"><strong>Dev Mode Console</strong> (mirrored to terminal &amp; <code>logs/microtorrent.log</code>)</span>
+              <div style="display:flex; align-items:center; gap: 8px; flex-wrap: wrap;">
+                <label class="logs-toggle-label" title="Toggle application logging on or off">
+                  <input type="checkbox" id="logs-capture-toggle">
+                  Capture Logs
+                </label>
+                <select id="logs-min-level" class="file-priority-select" title="Minimum severity recorded to UI and log file">
+                  <option value="DEBUG">Capture: DEBUG</option>
+                  <option value="INFO">Capture: INFO</option>
+                  <option value="WARN">Capture: WARN</option>
+                  <option value="ERROR">Capture: ERROR</option>
+                </select>
+                <span id="logs-file-hint" class="settings-hint">Logging is currently off.</span>
               </div>
               <div style="display:flex; align-items:center; gap: 6px;">
-                <select id="logs-level-filter" class="file-priority-select">
-                  <option value="ALL">All Levels</option>
-                  <option value="INFO">INFO</option>
-                  <option value="WARN">WARN</option>
-                  <option value="ERROR">ERROR</option>
+                <select id="logs-level-filter" class="file-priority-select" title="Filter visible log rows">
+                  <option value="ALL">Show: All</option>
+                  <option value="DEBUG">Show: DEBUG</option>
+                  <option value="INFO">Show: INFO</option>
+                  <option value="WARN">Show: WARN</option>
+                  <option value="ERROR">Show: ERROR</option>
                 </select>
                 <button class="btn" id="btn-clear-logs" style="padding: 2px 8px; font-size: 11px;">Clear</button>
               </div>
@@ -308,6 +319,9 @@
       <div class="status-right">
         <button id="status-scheduler-pill" class="status-pill-btn" style="display:none;" title="Click to configure Bandwidth Scheduler">
           Schedule: <strong id="status-scheduler-badge">Normal</strong>
+        </button>
+        <button id="status-logs-pill" class="status-pill-btn" title="Click to open Application Logs">
+          Logs: <strong id="logs-status-badge">Off</strong>
         </button>
         <button id="status-network-pill" class="status-pill-btn" title="Click to configure Multi-Network aggregation">
           Network: <strong id="network-mode-badge">Default</strong>
@@ -538,6 +552,28 @@
               <div>
                 <label for="settings-watch-folder-tag">Auto-Tag (optional):</label>
                 <input type="text" id="settings-watch-folder-tag" class="settings-input" list="tag-suggestions" placeholder="None">
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-subcard">
+            <label class="checkbox-label" style="margin-top: 0; margin-bottom: 8px;">
+              <input type="checkbox" id="settings-logging-enabled">
+              <strong>Application Logs &amp; Diagnostics</strong>
+            </label>
+            <div class="settings-grid-2" style="align-items: center;">
+              <div>
+                <label for="settings-logging-level">Capture Log Level:</label>
+                <select id="settings-logging-level" class="settings-input">
+                  <option value="DEBUG">DEBUG (Verbose peer &amp; metadata trace)</option>
+                  <option value="INFO">INFO (Standard events, warnings &amp; errors)</option>
+                  <option value="WARN">WARN (Warnings &amp; errors only)</option>
+                  <option value="ERROR">ERROR (Errors only)</option>
+                </select>
+              </div>
+              <div>
+                <div class="settings-hint">Writes live logs to the bottom <strong>Logs</strong> tab and <code>microtorrent.log</code>.</div>
+                <div id="settings-logs-path" class="settings-hint mono" style="margin-top: 4px; word-break: break-all;"></div>
               </div>
             </div>
           </div>

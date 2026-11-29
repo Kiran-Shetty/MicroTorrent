@@ -79,7 +79,9 @@ function formatSpeed(bytes) {
 
 const isDevMode = detectDevMode(args);
 const appLogger = new AppLogger({
-  enabled: isDevMode,
+  enabled: true,
+  devMode: isDevMode,
+  level: isDevMode ? "DEBUG" : "INFO",
   logDir: path.resolve(APP_ROOT, "logs")
 });
 
@@ -219,7 +221,7 @@ server.listen(PORT, () => {
   console.log(`  Close window anytime: continues in System Tray      `);
   console.log(`======================================================\n`);
   if (appLogger.enabled) {
-    appLogger.info("App", `Dev logging enabled -> console, UI Logs tab, and ${appLogger.logFile}`);
+    appLogger.info("App", `Application logging active (level=${appLogger.level}${appLogger.logFile ? `, file=${appLogger.logFile}` : ""})`);
   }
 
   setupSystemTray();
@@ -228,7 +230,7 @@ server.listen(PORT, () => {
   const initialTorrent = args.find((a) => a.startsWith("magnet:") || a.toLowerCase().endsWith(".torrent"));
   if (initialTorrent) {
     torrentManager.addTorrent(initialTorrent).catch((err) => {
-      console.error("[Initial Torrent Error]", err.message);
+      appLogger.error("Initial Torrent Error", err.message, { alwaysConsole: true });
     });
   }
 

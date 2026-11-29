@@ -10,9 +10,9 @@ import { browseForFolder as defaultBrowseForFolder } from "./platformHelpers.js"
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP_VERSION = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.resolve(APP_ROOT, "package.json"), "utf8")).version || "1.0.1";
+    return JSON.parse(fs.readFileSync(path.resolve(APP_ROOT, "package.json"), "utf8")).version || "1.0.2";
   } catch {
-    return "1.0.1";
+    return "1.0.2";
   }
 })();
 const upload = multer({ storage: multer.memoryStorage() });
@@ -29,13 +29,20 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
   app.use(express.json());
   app.use(express.static(path.resolve(APP_ROOT, "public")));
 
-  if (appLogger?.enabled) {
+  if (appLogger) {
     app.use((req, res, next) => {
       const start = Date.now();
       res.on("finish", () => {
+        if (!appLogger.enabled) return;
         const isSkip = req.path === "/api/logs" || (req.method === "GET" && (req.path === "/api/torrents" || req.path === "/api/ping"));
         if ((!isSkip && req.path.startsWith("/api/")) || res.statusCode >= 400) {
-          const level = res.statusCode >= 500 ? "ERROR" : res.statusCode >= 400 ? "WARN" : "INFO";
+          const level = res.statusCode >= 500
+            ? "ERROR"
+            : res.statusCode >= 400
+              ? "WARN"
+              : req.method === "GET"
+                ? "DEBUG"
+                : "INFO";
           appLogger.log(level, "HTTP", `${req.method} ${req.originalUrl} -> ${res.statusCode} (${Date.now() - start}ms)`);
         }
       });
@@ -43,20 +50,27 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
     });
   }
 
+  const getLogStatePayload = () => ({
+    devMode: Boolean(appLogger?.enabled),
+    loggingEnabled: Boolean(appLogger?.enabled),
+    loggingLevel: appLogger?.level || "INFO",
+    logFile: appLogger?.logFile || ""
+  });
+
   app.get("/api/ping", (req, res) => {
-    res.json({ ok: true, version: APP_VERSION, devMode: Boolean(appLogger?.enabled) });
+    res.json({ ok: true, version: APP_VERSION, ...getLogStatePayload() });
   });
 
   app.get("/api/logs", (req, res) => {
-    const devMode = Boolean(appLogger?.enabled);
+    const state = getLogStatePayload();
     res.json({
-      devMode,
-      logs: devMode ? appLogger.getEntries() : []
+      ...state,
+      logs: state.loggingEnabled ? appLogger.getEntries() : []
     });
   });
 
   app.delete("/api/logs", (req, res) => {
-    if (appLogger?.enabled) {
+    if (appLogger) {
       appLogger.clear();
     }
     res.json({ ok: true });
@@ -289,7 +303,11 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
       });
 
       stream.on("error", (err) => {
-        console.error("[Stream Error]", err.message);
+        if (appLogger) {
+          appLogger.error("Stream", err.message, { alwaysConsole: true });
+        } else {
+          console.error("[Stream Error]", err.message);
+        }
         if (!res.headersSent) {
           res.status(500).end();
         } else if (!res.destroyed) {
@@ -393,14 +411,15 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
 
   // WebSocket Live Broadcasting
   let lastBroadcastLogId = 0;
+  let lastBroadcastLogSig = "";
 
   wss.on("connection", (ws) => {
-    if (appLogger?.enabled && ws.readyState === 1) {
-      const entries = appLogger.getEntries();
+    if (ws.readyState === 1) {
+      const entries = appLogger?.enabled ? appLogger.getEntries() : [];
       if (entries.length > 0) {
         lastBroadcastLogId = Math.max(lastBroadcastLogId, entries[entries.length - 1].id);
       }
-      ws.send(JSON.stringify({ type: "logs-init", devMode: true, logs: entries }));
+      ws.send(JSON.stringify({ type: "logs-init", ...getLogStatePayload(), logs: entries }));
     }
   });
 
@@ -414,12 +433,18 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
         newLogs = delta;
       }
     }
+    const logState = getLogStatePayload();
+    const logSig = `${logState.loggingEnabled}:${logState.loggingLevel}:${logState.logFile}`;
     const payload = {
       type: "update",
       torrents: torrentManager.getAllTorrents(),
       network: torrentManager.getNetworkSnapshot(),
       schedulerActive: torrentManager.isSchedulerActive()
     };
+    if (logSig !== lastBroadcastLogSig) {
+      lastBroadcastLogSig = logSig;
+      payload.loggingState = logState;
+    }
     if (newLogs) payload.newLogs = newLogs;
 
     const data = JSON.stringify(payload);

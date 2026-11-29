@@ -260,7 +260,11 @@ export class NetworkManager {
         socket.once("connect", onConnect);
       }
 
-      socket.once("error", () => {
+      socket.once("error", (err) => {
+        if (this.logger?.shouldLog?.("DEBUG")) {
+          const target = socket.remoteAddress ? `${socket.remoteAddress}:${socket.remotePort || ""}` : "socket";
+          this.logger.debug("Network", `${name}: ${target} connect error (${err?.code || err?.message || "unknown"})`);
+        }
         if ((socket.bytesRead || 0) === 0 && (socket.bytesWritten || 0) === 0) {
           entry.errors += 1;
           entry.consecutiveErrors += 1;

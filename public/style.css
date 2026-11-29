@@ -1245,13 +1245,32 @@ th.sortable:hover {
   background-color: var(--bg-hover);
 }
 
-/* Dev Mode Execution Logs Tab */
+/* Execution Logs Tab */
 .logs-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin-bottom: 6px;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.logs-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.logs-toggle-label input {
+  accent-color: var(--accent-green);
 }
 
 .logs-console {
@@ -1275,6 +1294,10 @@ th.sortable:hover {
 
 .log-ts {
   color: var(--text-muted);
+}
+
+.log-level-DEBUG {
+  color: var(--accent-purple);
 }
 
 .log-level-INFO {

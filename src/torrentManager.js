@@ -6,7 +6,7 @@ import WebTorrent from "webtorrent";
 import parseTorrent from "parse-torrent";
 import { sanitizeFilePath, validateMagnetURI } from "./security.js";
 import { NetworkManager } from "./networkManager.js";
-import { AppLogger } from "./logger.js";
+import { AppLogger, normalizeLogLevel } from "./logger.js";
 import { openPathInExplorer } from "./platformHelpers.js";
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -81,6 +81,8 @@ export class TorrentManager {
       },
       multiNetworkEnabled: false,
       selectedInterfaces: [],
+      loggingEnabled: Boolean(this.logger?.enabled),
+      loggingLevel: this.logger?.level || "INFO",
       ui: {
         theme: "dark",
         density: "comfortable",
@@ -130,10 +132,10 @@ export class TorrentManager {
     this._lifecycleTimer = setInterval(() => {
       this.applyBandwidthSchedule();
       this.scanWatchFolder().catch((err) => {
-        console.error("[Watch Folder Error]", err.message);
+        this.logger.error("Watch Folder Error", err.message, { alwaysConsole: true });
       });
       this.enforceLifecycleRules().catch((err) => {
-        console.error("[Lifecycle Rules Error]", err.message);
+        this.logger.error("Lifecycle Rules Error", err.message, { alwaysConsole: true });
       });
     }, 3000);
     this._lifecycleTimer.unref?.();
@@ -186,6 +188,87 @@ export class TorrentManager {
         wire.choke();
         wire.uninterested();
       } catch {}
+    }
+
+    if (!torrent.metadata && wire.ut_metadata && typeof wire.ut_metadata._onData === "function" && !wire.ut_metadata._mtPooled) {
+      wire.ut_metadata._mtPooled = true;
+      const origOnData = wire.ut_metadata._onData;
+      wire.ut_metadata._onData = function (piece, buf, totalSize) {
+        origOnData.call(this, piece, buf, totalSize);
+        manager._collectMetadataPiece(torrent, this, piece, buf, totalSize).catch((err) => {
+          manager.logger.error("Metadata", `${torrent.infoHash}: ${err?.message || err}`);
+        });
+      };
+    }
+  }
+
+  async _collectMetadataPiece(torrent, utMeta, piece, buf, totalSize) {
+    if (!torrent || torrent.destroyed || torrent.metadata || utMeta._metadataComplete) return;
+    if (!utMeta._fetching) return;
+
+    const META_PIECE_LEN = 16384;
+    const MAX_META_SIZE = 10_000_000;
+    const metaSize = Number.isInteger(utMeta._metadataSize) && utMeta._metadataSize > 0
+      ? utMeta._metadataSize
+      : totalSize;
+
+    if (!Number.isInteger(metaSize) || metaSize <= 0 || metaSize > MAX_META_SIZE) return;
+    if (!Number.isInteger(piece) || piece < 0 || !buf || buf.length === 0 || buf.length > META_PIECE_LEN) return;
+
+    const numPieces = Math.ceil(metaSize / META_PIECE_LEN);
+    if (piece >= numPieces) return;
+    const offset = piece * META_PIECE_LEN;
+    if (offset + buf.length > metaSize) return;
+
+    let pool = torrent._metadataPool;
+    if (!pool || pool.size !== metaSize) {
+      pool = {
+        size: metaSize,
+        numPieces,
+        chunks: new Map(),
+        assembling: false,
+        completed: false
+      };
+      torrent._metadataPool = pool;
+    }
+
+    if (pool.completed || pool.chunks.has(piece)) return;
+    pool.chunks.set(piece, Uint8Array.from(buf));
+
+    if (pool.chunks.size === 1 && pool.numPieces > 1) {
+      this.logger.debug("Metadata", `${torrent.infoHash}: pooling metadata across wires (size=${pool.size} B, pieces=${pool.numPieces})`);
+    }
+
+    if (pool.chunks.size < pool.numPieces || pool.assembling) return;
+    pool.assembling = true;
+
+    try {
+      const assembled = new Uint8Array(pool.size);
+      for (let i = 0; i < pool.numPieces; i += 1) {
+        const chunk = pool.chunks.get(i);
+        if (!chunk) {
+          pool.assembling = false;
+          return;
+        }
+        assembled.set(chunk, i * META_PIECE_LEN);
+      }
+
+      const ok = await utMeta.setMetadata(assembled);
+      if (ok) {
+        pool.completed = true;
+        pool.chunks.clear();
+        this.logger.info("Metadata", `${torrent.infoHash}: assembled metadata across wires (${pool.numPieces} pieces, ${pool.size} B)`);
+        for (const w of torrent.wires || []) {
+          try {
+            w.ut_metadata?.cancel?.();
+          } catch {}
+        }
+      } else {
+        pool.chunks.clear();
+        this.logger.warn("Metadata", `${torrent.infoHash}: pooled metadata failed SHA-1 verification; retrying`);
+      }
+    } finally {
+      pool.assembling = false;
     }
   }
 
@@ -271,10 +354,25 @@ export class TorrentManager {
 
     torrent.on("wire", (wire) => {
       manager._guardWire(torrent, wire);
+      if (manager.logger.shouldLog("DEBUG")) {
+        const addr = wire?.remoteAddress ? `${wire.remoteAddress}:${wire.remotePort || ""}` : "peer";
+        manager.logger.debug("Peers", `${torrent.name || torrent.infoHash}: wire connected ${addr} (wires=${torrent.wires?.length || 0})`);
+      }
     });
     for (const wire of torrent.wires || []) {
       manager._guardWire(torrent, wire);
     }
+
+    torrent.on("warning", (err) => {
+      const msg = err?.message || String(err);
+      if (msg.includes("ut_metadata") || msg.includes("Peer does not")) {
+        if (manager.logger.shouldLog("DEBUG")) {
+          manager.logger.debug("Peer Warning", `${torrent.name || torrent.infoHash}: ${msg}`);
+        }
+      } else {
+        manager.logger.warn("Torrent Warning", `${torrent.name || torrent.infoHash}: ${msg}`);
+      }
+    });
 
     const origVerifyPiece = torrent._verifyPiece;
     if (typeof origVerifyPiece === "function") {
@@ -288,6 +386,11 @@ export class TorrentManager {
     }
 
     torrent.once("metadata", () => {
+      if (torrent._metadataPool) {
+        torrent._metadataPool.completed = true;
+        torrent._metadataPool.chunks.clear();
+      }
+      this.logger.info("Metadata", `Resolved metadata for "${torrent.name || torrent.infoHash}" (${torrent.files?.length || 0} files, ${torrent.length || 0} B)`);
       torrent.strategy = "sequential";
       if (torrent._rarityMap) {
         try { torrent._rarityMap.destroy(); } catch (_) {}
@@ -301,6 +404,7 @@ export class TorrentManager {
 
     torrent.once("ready", () => {
       torrent._isChecking = false;
+      this.logger.info("Torrent Ready", `"${torrent.name || torrent.infoHash}" ready (${torrent.files?.length || 0} files)`);
     });
 
     const origDrain = torrent._drain;
@@ -565,6 +669,17 @@ export class TorrentManager {
         if (!["none", "pause-seeding", "exit", "sleep"].includes(this.settings.onCompleteAction)) {
           this.settings.onCompleteAction = "none";
         }
+        this.settings.loggingEnabled = typeof parsed.loggingEnabled === "boolean"
+          ? parsed.loggingEnabled
+          : Boolean(this.logger.enabled);
+        this.settings.loggingLevel = normalizeLogLevel(
+          parsed.loggingLevel,
+          this.logger.devMode ? "DEBUG" : "INFO"
+        );
+        this.logger.configure({
+          enabled: this.settings.loggingEnabled,
+          level: this.settings.loggingLevel
+        });
         this.networkManager.configure({
           multiNetworkEnabled: Boolean(this.settings.multiNetworkEnabled),
           selectedInterfaces: Array.isArray(this.settings.selectedInterfaces)
@@ -573,7 +688,7 @@ export class TorrentManager {
         });
       }
     } catch (e) {
-      console.error("[Settings Load Error]", e.message);
+      this.logger.error("Settings Load Error", e.message, { alwaysConsole: true });
     }
   }
 
@@ -582,7 +697,7 @@ export class TorrentManager {
       this.settings.downloadDir = this.downloadDir;
       fs.writeFileSync(this.settingsFile, JSON.stringify(this.settings, null, 2), "utf8");
     } catch (e) {
-      console.error("[Settings Save Error]", e.message);
+      this.logger.error("Settings Save Error", e.message, { alwaysConsole: true });
     }
   }
 
@@ -607,6 +722,8 @@ export class TorrentManager {
     scheduler,
     multiNetworkEnabled,
     selectedInterfaces,
+    loggingEnabled,
+    loggingLevel,
     ui
   }) {
     if (downloadDir && typeof downloadDir === "string") {
@@ -706,6 +823,24 @@ export class TorrentManager {
       };
     }
 
+    const prevLoggingEnabled = this.settings.loggingEnabled;
+    const prevLoggingLevel = this.settings.loggingLevel;
+    if (typeof loggingEnabled === "boolean") {
+      this.settings.loggingEnabled = loggingEnabled;
+    }
+    if (typeof loggingLevel === "string") {
+      this.settings.loggingLevel = normalizeLogLevel(loggingLevel, this.settings.loggingLevel || "INFO");
+    }
+    this.logger.configure({
+      enabled: this.settings.loggingEnabled,
+      level: this.settings.loggingLevel
+    });
+    if (prevLoggingEnabled !== this.settings.loggingEnabled || prevLoggingLevel !== this.settings.loggingLevel) {
+      if (this.settings.loggingEnabled) {
+        this.logger.info("Settings", `Logging active (level=${this.settings.loggingLevel}${this.logger.logFile ? `, file=${this.logger.logFile}` : ""})`);
+      }
+    }
+
     this.networkManager.configure({
       multiNetworkEnabled: this.settings.multiNetworkEnabled,
       selectedInterfaces: this.settings.selectedInterfaces
@@ -735,7 +870,8 @@ export class TorrentManager {
       ...this.settings,
       downloadDir: this.downloadDir,
       defaultDownloadDir: this.defaultDownloadDir,
-      schedulerActive: this._schedulerActive
+      schedulerActive: this._schedulerActive,
+      logFile: this.logger.logFile || ""
     };
   }
 
@@ -845,13 +981,13 @@ export class TorrentManager {
               isSessionRestore: true,
               tag: item.tag || ""
             }).catch((err) => {
-              console.error("[Session Restore Error]", err.message);
+              this.logger.error("Session Restore Error", err.message, { alwaysConsole: true });
             });
           }
         }
       }
     } catch (e) {
-      console.error("[Session Load Error]", e.message);
+      this.logger.error("Session Load Error", e.message, { alwaysConsole: true });
     }
   }
 
@@ -889,7 +1025,7 @@ export class TorrentManager {
         });
       fs.writeFileSync(this.sessionFile, JSON.stringify(list, null, 2), "utf8");
     } catch (e) {
-      console.error("[Session Save Error]", e.message);
+      this.logger.error("Session Save Error", e.message, { alwaysConsole: true });
     }
   }
 
@@ -988,6 +1124,7 @@ export class TorrentManager {
 
         const torrent = this.client.add(torrentInput, opts, (t) => {
           this.logger.info("Torrent Added", `${t.name || t.infoHash} (${targetDir})`, { alwaysConsole: true });
+          this.logger.debug("Discovery", `${t.infoHash}: trackers=${Array.isArray(t.announce) ? t.announce.length : 0}, dht=${Boolean(this.client?.dht)}, paused=${startPaused}, stopped=${startStopped}`);
           recordMetadataInit(t);
           this.torrentPaths.set(t.infoHash, targetDir);
           if (options.completedAt) {
