@@ -1,6 +1,6 @@
 {
   "name": "micro-torrent",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Clean, lightweight desktop BitTorrent client with System Tray, Multi-Network balancing & Magnet protocol association",
   "author": {
     "name": "Kiran Shetty",
@@ -20,7 +20,8 @@
     "dist:mac": "electron-builder --mac --publish never",
     "dist:linux": "electron-builder --linux --publish never",
     "register": "node scripts/register-protocol.mjs",
-    "unregister": "node scripts/unregister-protocol.mjs"
+    "unregister": "node scripts/unregister-protocol.mjs",
+    "postinstall": "node scripts/patch-deps.mjs"
   },
   "dependencies": {
     "express": "^4.21.2",
