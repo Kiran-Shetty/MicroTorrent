@@ -1,9 +1,10 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark" data-density="comfortable">
+<html lang="en" data-theme="dark" data-theme-pref="system" data-density="comfortable">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MicroTorrent</title>
+  <script src="theme-init.js"></script>
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="icon" href="icon.ico">
   <link rel="stylesheet" href="style.css">
@@ -52,7 +53,8 @@
         <button id="btn-pause-all" class="btn btn-pause-all" title="Pause All Torrents">&#x23F8; Pause All</button>
         <button id="btn-stop-all" class="btn btn-stop-all" title="Stop All Torrents (Disconnect Peers &amp; Seeding)">&#x23F9; Stop All</button>
         <button id="btn-resume-all" class="btn btn-resume-all" title="Resume All Torrents">&#x25B6; Resume All</button>
-        <button id="btn-toggle-details" class="btn btn-icon-only" title="Toggle Details Panel" aria-label="Toggle Details Panel">&#x25E8;</button>
+        <button id="btn-toggle-sidebar" class="btn btn-icon-only btn-toggle active" title="Toggle Categories Sidebar" aria-label="Toggle Categories Sidebar" aria-pressed="true">&#x25E7;</button>
+        <button id="btn-toggle-details" class="btn btn-icon-only btn-toggle active" title="Toggle Details Panel" aria-label="Toggle Details Panel" aria-pressed="true">&#x25E8;</button>
         <button id="btn-settings" class="btn" title="Preferences &amp; Multi-Network Settings">
           &#x2699; Settings
         </button>
@@ -62,6 +64,31 @@
         <input type="text" id="search-input" placeholder="Filter torrents (Ctrl+F)..." aria-label="Filter torrents">
       </div>
     </header>
+
+    <!-- Cancelable Post-Download Power / Exit Countdown Banner -->
+    <div id="completion-banner" class="completion-banner" role="alert" style="display:none;">
+      <div class="completion-banner-text">
+        <span class="completion-banner-icon">&#x26A0;</span>
+        <span id="completion-banner-msg">All downloads completed.</span>
+      </div>
+      <div class="completion-banner-actions">
+        <button id="btn-power-now" class="btn btn-primary" style="padding: 3px 10px; font-size: 11px;">Run Now</button>
+        <button id="btn-power-cancel" class="btn btn-danger" style="padding: 3px 10px; font-size: 11px;">Cancel</button>
+      </div>
+    </div>
+
+    <!-- App Update Available / Download / Install Banner -->
+    <div id="update-banner" class="update-banner" role="status" style="display:none;">
+      <div class="completion-banner-text">
+        <span class="update-banner-icon">&#x2B06;</span>
+        <span id="update-banner-msg">A new version of MicroTorrent is available.</span>
+      </div>
+      <div class="completion-banner-actions">
+        <button id="btn-update-action" class="btn btn-primary" style="padding: 3px 10px; font-size: 11px;">Download Update</button>
+        <button id="btn-update-details" class="btn" style="padding: 3px 10px; font-size: 11px;">Release Notes</button>
+        <button id="btn-update-dismiss" class="btn" style="padding: 3px 8px; font-size: 11px;" title="Dismiss banner">Later</button>
+      </div>
+    </div>
 
     <!-- Main Workspace -->
     <div class="workspace">
@@ -114,6 +141,8 @@
         </div>
       </aside>
 
+      <div id="sidebar-resizer" class="panel-resizer panel-resizer-vertical" role="separator" aria-orientation="vertical" aria-label="Resize categories sidebar" tabindex="0" title="Drag to resize sidebar (double-click to reset)"></div>
+
       <!-- Content Area -->
       <main class="content-area">
 
@@ -132,12 +161,12 @@
         </div>
 
         <!-- Details Panel at Bottom -->
+        <div id="details-resizer" class="panel-resizer panel-resizer-horizontal" role="separator" aria-orientation="horizontal" aria-label="Resize details panel" tabindex="0" title="Drag to resize details panel (double-click to reset)"></div>
         <div class="details-panel" id="details-panel">
           <div class="details-tabs">
             <button class="tab-btn active" data-tab="general">General</button>
             <button class="tab-btn" data-tab="files">Files (<span id="files-count">0</span>)</button>
             <button class="tab-btn" data-tab="peers">Peers (<span id="peers-count">0</span>)</button>
-            <button class="tab-btn" data-tab="pieces">Pieces</button>
             <button class="tab-btn" data-tab="speed">Speed</button>
             <button class="tab-btn" data-tab="trackers">Trackers (<span id="trackers-count">0</span>)</button>
             <button class="tab-btn" id="btn-tab-logs" data-tab="logs">Logs (<span id="logs-count">0</span>)</button>
@@ -204,15 +233,28 @@
           </div>
 
           <div class="tab-content" id="tab-files" style="display:none;">
+            <div class="files-pieces-bar">
+              <span id="pieces-summary" class="settings-hint">Select a torrent to view file &amp; piece progress</span>
+              <div class="files-pieces-controls">
+                <div class="pieces-legend">
+                  <span><i class="legend-swatch piece-2"></i> Verified</span>
+                  <span><i class="legend-swatch piece-1"></i> Partial</span>
+                  <span><i class="legend-swatch piece-0"></i> Missing</span>
+                </div>
+                <button type="button" class="btn" id="btn-toggle-piece-map" style="padding: 2px 8px; font-size: 11px;">Piece Map &#x25BE;</button>
+              </div>
+            </div>
+            <div id="piece-map-grid" class="piece-map-grid piece-map-collapsible" style="display:none;"></div>
             <div class="files-table-wrapper">
               <table class="files-table">
-                <thead>
+                <thead id="files-table-head">
                   <tr>
-                    <th style="width: 88px; text-align:center;">Priority</th>
-                    <th>File Name</th>
-                    <th style="width: 14%;">Size</th>
-                    <th style="width: 24%;">Progress</th>
-                    <th style="width: 12%; text-align:center;">Action</th>
+                    <th class="sortable" data-sort="priority" style="width: 84px; text-align:center;">Priority <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="name">File Name <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="length" style="width: 11%;">Size <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="pieces" style="width: 21%;">Pieces <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="progress" style="width: 18%;">Progress <span class="sort-arrow"></span></th>
+                    <th style="width: 10%; text-align:center;">Action</th>
                   </tr>
                 </thead>
                 <tbody id="files-list"></tbody>
@@ -221,32 +263,27 @@
           </div>
 
           <div class="tab-content" id="tab-peers" style="display:none;">
+            <div class="files-pieces-bar">
+              <span id="peers-lan-info" class="settings-hint">LAN Discovery (BEP-14) active</span>
+              <div class="files-pieces-controls">
+                <input type="text" id="manual-peer-input" class="settings-input mono" style="width: 220px; padding: 2px 7px; font-size: 11px;" placeholder="IP:Port (e.g. 192.168.1.25:51413)" aria-label="Add peer IP and port">
+                <button type="button" class="btn" id="btn-add-peer" style="padding: 2px 8px; font-size: 11px;" disabled>Add Peer</button>
+              </div>
+            </div>
             <div class="files-table-wrapper">
               <table class="files-table">
-                <thead>
+                <thead id="peers-table-head">
                   <tr>
-                    <th>Peer Address</th>
-                    <th style="width: 14%;">Protocol</th>
-                    <th style="width: 16%;">Down Speed</th>
-                    <th style="width: 16%;">Up Speed</th>
-                    <th style="width: 18%;">State</th>
+                    <th class="sortable" data-sort="addr">Peer Address <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="type" style="width: 14%;">Protocol <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="downloadSpeed" style="width: 16%;">Down Speed <span class="sort-arrow">&#x25BC;</span></th>
+                    <th class="sortable" data-sort="uploadSpeed" style="width: 16%;">Up Speed <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="state" style="width: 18%;">State <span class="sort-arrow"></span></th>
                   </tr>
                 </thead>
                 <tbody id="peers-list"></tbody>
               </table>
             </div>
-          </div>
-
-          <div class="tab-content" id="tab-pieces" style="display:none;">
-            <div class="pieces-header">
-              <span id="pieces-summary" class="settings-hint">Select a torrent to view piece verification map</span>
-              <div class="pieces-legend">
-                <span><i class="legend-swatch piece-2"></i> Verified</span>
-                <span><i class="legend-swatch piece-1"></i> Partial</span>
-                <span><i class="legend-swatch piece-0"></i> Missing</span>
-              </div>
-            </div>
-            <div id="piece-map-grid" class="piece-map-grid"></div>
           </div>
 
           <div class="tab-content" id="tab-speed" style="display:none;">
@@ -263,10 +300,10 @@
           <div class="tab-content" id="tab-trackers" style="display:none;">
             <div class="files-table-wrapper">
               <table class="files-table">
-                <thead>
+                <thead id="trackers-table-head">
                   <tr>
-                    <th>Tracker / Discovery Source</th>
-                    <th style="width: 18%;">Protocol</th>
+                    <th class="sortable" data-sort="source">Tracker / Discovery Source <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-sort="protocol" style="width: 18%;">Protocol <span class="sort-arrow"></span></th>
                   </tr>
                 </thead>
                 <tbody id="trackers-list"></tbody>
@@ -317,6 +354,12 @@
         <span id="status-selection-count" style="display:none;"></span>
       </div>
       <div class="status-right">
+        <button id="status-update-pill" class="status-pill-btn" title="Check for GitHub Release updates">
+          <strong id="status-update-badge">Updates</strong>
+        </button>
+        <button id="status-complete-pill" class="status-pill-btn" style="display:none;" title="Click to configure post-download action">
+          On Complete: <strong id="status-complete-badge">Off</strong>
+        </button>
         <button id="status-scheduler-pill" class="status-pill-btn" style="display:none;" title="Click to configure Bandwidth Scheduler">
           Schedule: <strong id="status-scheduler-badge">Normal</strong>
         </button>
@@ -493,6 +536,7 @@
         <button class="settings-tab-btn" data-stab="network">Multi-Network</button>
         <button class="settings-tab-btn" data-stab="automation">Automation</button>
         <button class="settings-tab-btn" data-stab="appearance">Appearance</button>
+        <button class="settings-tab-btn" data-stab="updates">Updates</button>
       </div>
 
       <div class="modal-body" style="min-height: 260px; max-height: 68vh; overflow-y: auto;">
@@ -684,10 +728,14 @@
             <option value="none">Do nothing (continue seeding)</option>
             <option value="pause-seeding">Stop all torrents (disconnect peers &amp; stop seeding)</option>
             <option value="exit">Exit MicroTorrent</option>
+            <option value="lock">Lock computer screen</option>
             <option value="sleep">Put computer to sleep</option>
+            <option value="hibernate">Hibernate computer</option>
+            <option value="restart">Restart computer</option>
+            <option value="shutdown">Shut down computer</option>
           </select>
           <div class="settings-hint">
-            Completion actions trigger only after active downloads finish, never from already-completed torrents loaded at startup.
+            Power and Exit options show a 15-second cancelable countdown banner when the final active download completes (never triggered by already-completed torrents loaded at startup).
           </div>
         </div>
 
@@ -697,10 +745,12 @@
             <div>
               <label for="ui-theme"><strong>Theme:</strong></label>
               <select id="ui-theme" class="settings-input">
+                <option value="system">System (Match OS)</option>
                 <option value="dark">Dark Slate</option>
                 <option value="midnight">Midnight OLED</option>
                 <option value="light">Clean Light</option>
               </select>
+              <div id="ui-theme-resolved-hint" class="settings-hint" style="margin-top: 4px;"></div>
             </div>
             <div>
               <label for="ui-density"><strong>Row Density:</strong></label>
@@ -718,14 +768,20 @@
             </div>
           </div>
 
-          <label class="checkbox-label">
-            <input type="checkbox" id="ui-show-sidebar" checked>
-            Show Left Categories &amp; Adapters Sidebar
-          </label>
-          <label class="checkbox-label">
-            <input type="checkbox" id="ui-show-details" checked>
-            Show Bottom Inspector Panel
-          </label>
+          <div style="display:flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap;">
+            <div>
+              <label class="checkbox-label">
+                <input type="checkbox" id="ui-show-sidebar" checked>
+                Show Left Categories &amp; Adapters Sidebar
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="ui-show-details" checked>
+                Show Bottom Inspector Panel
+              </label>
+            </div>
+            <button type="button" class="btn" id="btn-reset-layout" style="padding: 4px 10px; font-size: 11px;" title="Restore default sidebar width and details panel height">Reset Panel Sizes</button>
+          </div>
+          <div class="settings-hint" style="margin-top: 6px;">Tip: Drag panel dividers directly in the main workspace to resize, or double-click a divider to reset.</div>
 
           <div class="settings-subcard">
             <div style="display:flex; justify-content: space-between; align-items: center;">
@@ -734,6 +790,43 @@
             </div>
             <div class="settings-hint">Toggle optional columns or reorder with Up/Down. Right-click table headers to toggle anytime.</div>
             <div id="settings-columns-list" class="columns-config-list"></div>
+          </div>
+        </div>
+
+        <!-- Tab 6: Updates (GitHub Releases) -->
+        <div class="settings-pane" id="stab-updates" style="display:none;">
+          <div class="settings-preset-bar" style="margin-bottom: 12px;">
+            <div>
+              <strong id="update-current-version">MicroTorrent</strong>
+              <div id="update-status-sub" class="settings-hint">Checks GitHub Releases (Kiran-Shetty/MicroTorrent) for newer installers.</div>
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-check-updates">&#x21BB; Check for Updates</button>
+          </div>
+
+          <label class="checkbox-label" style="margin-top: 0; margin-bottom: 12px;">
+            <input type="checkbox" id="settings-auto-check-updates" checked>
+            <strong>Automatically check for updates on startup</strong>
+          </label>
+
+          <div class="settings-subcard" id="update-card">
+            <div style="display:flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <div>
+                <strong id="update-status-title">No check run yet</strong>
+                <div id="update-asset-info" class="settings-hint"></div>
+              </div>
+              <button type="button" class="btn btn-secondary" id="btn-update-install-action" style="display:none;">Download Update</button>
+            </div>
+
+            <div id="update-progress-wrap" style="display:none; margin-top: 10px;">
+              <div class="progress-bar-container">
+                <div class="progress-track">
+                  <div class="progress-fill" id="update-progress-fill" style="width: 0%;"></div>
+                </div>
+                <span class="progress-text" id="update-progress-text" style="width: 48px;">0%</span>
+              </div>
+            </div>
+
+            <pre id="update-release-notes" class="update-notes-box" style="display:none;"></pre>
           </div>
         </div>
 

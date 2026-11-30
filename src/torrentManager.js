@@ -4,12 +4,23 @@ import net from "node:net";
 import { fileURLToPath } from "node:url";
 import WebTorrent from "webtorrent";
 import parseTorrent from "parse-torrent";
-import { sanitizeFilePath, validateMagnetURI } from "./security.js";
+import { sanitizeFilePath, validateMagnetURI, isUnsafeSystemPath } from "./security.js";
 import { NetworkManager } from "./networkManager.js";
+import { LanDiscovery } from "./lanDiscovery.js";
 import { AppLogger, normalizeLogLevel } from "./logger.js";
 import { openPathInExplorer } from "./platformHelpers.js";
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const VALID_COMPLETE_ACTIONS = ["none", "pause-seeding", "exit", "lock", "sleep", "hibernate", "restart", "shutdown"];
+const DELAYED_COMPLETE_ACTIONS = new Set(["exit", "lock", "sleep", "hibernate", "restart", "shutdown"]);
+const COMPLETE_ACTION_LABELS = {
+  exit: "Exiting MicroTorrent",
+  lock: "Locking computer",
+  sleep: "Putting computer to sleep",
+  hibernate: "Hibernating computer",
+  restart: "Restarting computer",
+  shutdown: "Shutting down computer"
+};
 const POPCOUNT_LUT = Uint8Array.from({ length: 256 }, (_, n) => {
   let c = 0;
   for (let x = n; x; x &= x - 1) c += 1;
@@ -51,7 +62,12 @@ export class TorrentManager {
     this.logger = options.logger instanceof AppLogger ? options.logger : new AppLogger({ enabled: false });
     this.onTorrentComplete = typeof options.onTorrentComplete === "function" ? options.onTorrentComplete : null;
     this.onAllComplete = typeof options.onAllComplete === "function" ? options.onAllComplete : null;
+    this.onAllCompleteScheduled = typeof options.onAllCompleteScheduled === "function" ? options.onAllCompleteScheduled : null;
     this.openPathHandler = typeof options.openPathHandler === "function" ? options.openPathHandler : openPathInExplorer;
+    this._completeGraceMs = Number.isFinite(Number(options.completeGraceMs)) && Number(options.completeGraceMs) >= 0
+      ? Number(options.completeGraceMs)
+      : 15000;
+    this._pendingCompleteAction = null;
 
     this.settings = {
       downloadDir: this.downloadDir,
@@ -61,10 +77,11 @@ export class TorrentManager {
       maxActiveDownloads: 0, // 0 = unlimited
       seedRatioLimit: -1, // -1 = unlimited
       autoStopOnComplete: false,
-      onCompleteAction: "none", // none | pause-seeding | exit | sleep
+      onCompleteAction: "none", // none | pause-seeding | exit | lock | sleep | hibernate | restart | shutdown
       autoTagSubfolder: false,
       showAddDialog: true,
       notificationsEnabled: true,
+      autoCheckUpdates: true,
       incompleteDirEnabled: false,
       incompleteDir: "",
       watchFolderEnabled: false,
@@ -84,11 +101,14 @@ export class TorrentManager {
       loggingEnabled: Boolean(this.logger?.enabled),
       loggingLevel: this.logger?.level || "INFO",
       ui: {
-        theme: "dark",
+        theme: "system",
+        themeCustomized: false,
         density: "comfortable",
         speedUnit: "bytes",
         showSidebar: true,
         showDetailsPanel: true,
+        sidebarWidth: 190,
+        detailsHeight: 220,
         columns: null
       }
     };
@@ -108,10 +128,42 @@ export class TorrentManager {
       maxConns: this.settings.maxConns,
       dht: true,
       tracker: true,
+      lsd: false,
       utp: !this.networkManager.shouldBindMultiNetwork(),
       downloadLimit: initialLimits.downBytes,
       uploadLimit: initialLimits.upBytes
     });
+
+    this.lanDiscovery = new LanDiscovery({
+      networkManager: this.networkManager,
+      logger: this.logger,
+      getClientPort: () => this.client?.torrentPort || 0,
+      getActiveHashes: () =>
+        (this.client?.torrents || [])
+          .filter((t) => t.infoHash && !t.private && !t.destroyed && !t.paused && !this.pausedTorrents.has(t.infoHash) && !this.stoppedTorrents.has(t.infoHash))
+          .map((t) => t.infoHash.toLowerCase()),
+      onPeerDiscovered: (hash, peerAddr) => {
+        const match = (this.client?.torrents || []).find((t) => t.infoHash?.toLowerCase() === hash);
+        if (!match || match.private || match.destroyed || match.paused || this.pausedTorrents.has(match.infoHash) || this.stoppedTorrents.has(match.infoHash)) {
+          return;
+        }
+        try {
+          if (match.addPeer(peerAddr, "lsd")) {
+            this.logger.info("LAN", `Connected local peer ${peerAddr} for "${match.name || hash}"`);
+          }
+        } catch {}
+      }
+    });
+
+    if (this.client.listening) {
+      this.lanDiscovery.start();
+    } else {
+      this.client.once("listening", () => {
+        if (!this.client.destroyed) {
+          this.lanDiscovery.start();
+        }
+      });
+    }
 
     this.client.on("error", (err) => {
       this.logger.error("WebTorrent Error", err.message, { alwaysConsole: true });
@@ -306,6 +358,8 @@ export class TorrentManager {
 
     if (manager.stoppedTorrents.has(torrent.infoHash)) {
       torrent.discovery = null;
+    } else {
+      manager.lanDiscovery?.announceTorrent(torrent.infoHash);
     }
 
     const origOnMetadata = torrent._onMetadata;
@@ -667,7 +721,28 @@ export class TorrentManager {
     try {
       if (fs.existsSync(this.settingsFile)) {
         const parsed = JSON.parse(fs.readFileSync(this.settingsFile, "utf8"));
-        const mergedUi = { ...this.settings.ui, ...(parsed.ui && typeof parsed.ui === "object" ? parsed.ui : {}) };
+        const rawUi = parsed.ui && typeof parsed.ui === "object" ? parsed.ui : {};
+        const mergedUi = { ...this.settings.ui, ...rawUi };
+        if (!["system", "dark", "midnight", "light"].includes(mergedUi.theme)) {
+          mergedUi.theme = "system";
+        }
+        // Migrate legacy auto-saved "dark" default (from versions before OS theme sync) to "system"
+        if (rawUi.themeCustomized !== true) {
+          if (!rawUi.theme || rawUi.theme === "dark") {
+            mergedUi.theme = "system";
+            mergedUi.themeCustomized = false;
+          } else {
+            mergedUi.themeCustomized = true;
+          }
+        } else {
+          mergedUi.themeCustomized = true;
+        }
+        mergedUi.sidebarWidth = Number.isFinite(Number(mergedUi.sidebarWidth))
+          ? Math.max(145, Math.min(520, Math.round(Number(mergedUi.sidebarWidth))))
+          : 190;
+        mergedUi.detailsHeight = Number.isFinite(Number(mergedUi.detailsHeight))
+          ? Math.max(120, Math.min(900, Math.round(Number(mergedUi.detailsHeight))))
+          : 220;
         this.settings = { ...this.settings, ...parsed, ui: mergedUi };
         this.settings.scheduler = this._normalizeScheduler(this.settings.scheduler);
         if (this.settings.downloadDir) {
@@ -703,7 +778,7 @@ export class TorrentManager {
           this.settings.seedRatioLimit = -1;
         }
         this.settings.autoStopOnComplete = Boolean(this.settings.autoStopOnComplete);
-        if (!["none", "pause-seeding", "exit", "sleep"].includes(this.settings.onCompleteAction)) {
+        if (!VALID_COMPLETE_ACTIONS.includes(this.settings.onCompleteAction)) {
           this.settings.onCompleteAction = "none";
         }
         this.settings.loggingEnabled = typeof parsed.loggingEnabled === "boolean"
@@ -750,6 +825,7 @@ export class TorrentManager {
     autoTagSubfolder,
     showAddDialog,
     notificationsEnabled,
+    autoCheckUpdates,
     incompleteDirEnabled,
     incompleteDir,
     watchFolderEnabled,
@@ -766,6 +842,9 @@ export class TorrentManager {
     if (downloadDir && typeof downloadDir === "string") {
       const resolved = this._resolveConfigPath(downloadDir);
       if (resolved) {
+        if (isUnsafeSystemPath(resolved)) {
+          throw new Error("Download directory cannot be a protected system directory.");
+        }
         if (!fs.existsSync(resolved)) fs.mkdirSync(resolved, { recursive: true });
         this.downloadDir = resolved;
         this.settings.downloadDir = resolved;
@@ -776,7 +855,11 @@ export class TorrentManager {
       this.settings.incompleteDirEnabled = incompleteDirEnabled;
     }
     if (typeof incompleteDir === "string") {
-      this.settings.incompleteDir = this._resolveConfigPath(incompleteDir);
+      const resolvedIncomplete = this._resolveConfigPath(incompleteDir);
+      if (resolvedIncomplete && isUnsafeSystemPath(resolvedIncomplete)) {
+        throw new Error("Incomplete staging directory cannot be a protected system directory.");
+      }
+      this.settings.incompleteDir = resolvedIncomplete;
     }
     if (this.settings.incompleteDirEnabled && !this.settings.incompleteDir) {
       this.settings.incompleteDir = path.join(this.downloadDir, "incomplete");
@@ -790,6 +873,9 @@ export class TorrentManager {
     }
     if (typeof watchFolderPath === "string") {
       const nextPath = this._resolveConfigPath(watchFolderPath);
+      if (nextPath && isUnsafeSystemPath(nextPath)) {
+        throw new Error("Watch folder cannot be a protected system directory.");
+      }
       if (nextPath !== this.settings.watchFolderPath) {
         this._watchedProcessed.clear();
       }
@@ -823,7 +909,10 @@ export class TorrentManager {
     if (typeof autoStopOnComplete === "boolean") {
       this.settings.autoStopOnComplete = autoStopOnComplete;
     }
-    if (typeof onCompleteAction === "string" && ["none", "pause-seeding", "exit", "sleep"].includes(onCompleteAction)) {
+    if (typeof onCompleteAction === "string" && VALID_COMPLETE_ACTIONS.includes(onCompleteAction)) {
+      if (this.settings.onCompleteAction !== onCompleteAction && this._pendingCompleteAction) {
+        this.cancelPendingCompleteAction();
+      }
       this.settings.onCompleteAction = onCompleteAction;
     }
     if (typeof autoTagSubfolder === "boolean") {
@@ -834,6 +923,9 @@ export class TorrentManager {
     }
     if (typeof notificationsEnabled === "boolean") {
       this.settings.notificationsEnabled = notificationsEnabled;
+    }
+    if (typeof autoCheckUpdates === "boolean") {
+      this.settings.autoCheckUpdates = autoCheckUpdates;
     }
     if (typeof multiNetworkEnabled === "boolean") {
       this.settings.multiNetworkEnabled = multiNetworkEnabled;
@@ -849,13 +941,24 @@ export class TorrentManager {
             .filter((c) => c && typeof c.id === "string")
             .map((c) => ({ id: c.id, visible: c.id === "name" ? true : Boolean(c.visible) }))
         : undefined;
+      const validTheme = typeof ui.theme === "string" && ["system", "dark", "midnight", "light"].includes(ui.theme)
+        ? ui.theme
+        : undefined;
+      const sidebarWidth = typeof ui.sidebarWidth === "number" && Number.isFinite(ui.sidebarWidth)
+        ? Math.max(145, Math.min(520, Math.round(ui.sidebarWidth)))
+        : undefined;
+      const detailsHeight = typeof ui.detailsHeight === "number" && Number.isFinite(ui.detailsHeight)
+        ? Math.max(120, Math.min(900, Math.round(ui.detailsHeight)))
+        : undefined;
       this.settings.ui = {
         ...this.settings.ui,
-        ...(typeof ui.theme === "string" ? { theme: ui.theme } : {}),
+        ...(validTheme ? { theme: validTheme, themeCustomized: typeof ui.themeCustomized === "boolean" ? ui.themeCustomized : true } : {}),
         ...(typeof ui.density === "string" ? { density: ui.density } : {}),
         ...(typeof ui.speedUnit === "string" ? { speedUnit: ui.speedUnit } : {}),
         ...(typeof ui.showSidebar === "boolean" ? { showSidebar: ui.showSidebar } : {}),
         ...(typeof ui.showDetailsPanel === "boolean" ? { showDetailsPanel: ui.showDetailsPanel } : {}),
+        ...(sidebarWidth !== undefined ? { sidebarWidth } : {}),
+        ...(detailsHeight !== undefined ? { detailsHeight } : {}),
         ...(sanitizedColumns ? { columns: sanitizedColumns } : {})
       };
     }
@@ -899,7 +1002,11 @@ export class TorrentManager {
   }
 
   getNetworkSnapshot() {
-    return this.networkManager.getNetworkSnapshot();
+    return {
+      ...this.networkManager.getNetworkSnapshot(),
+      torrentPort: this.client?.torrentPort || 0,
+      lanDiscoveryActive: Boolean(this.lanDiscovery?.listening)
+    };
   }
 
   getSettings() {
@@ -923,6 +1030,9 @@ export class TorrentManager {
 
     const resolvedCustom = this._resolveConfigPath(customSavePath);
     if (resolvedCustom) {
+      if (isUnsafeSystemPath(resolvedCustom)) {
+        throw new Error("Save path cannot be a protected system directory.");
+      }
       target = resolvedCustom;
     } else if (this.settings.autoTagSubfolder && cleanTag) {
       target = sanitizeFilePath(this.downloadDir, cleanTag);
@@ -1284,7 +1394,7 @@ export class TorrentManager {
               (other) => !other.destroyed && !other.done && (!this.pausedTorrents.has(other.infoHash) || this.queuedTorrents.has(other.infoHash))
             );
             if (remaining.length === 0 && this.settings.onCompleteAction !== "none" && this.onAllComplete) {
-              this.onAllComplete(this.settings.onCompleteAction);
+              this._triggerOnAllComplete(this.settings.onCompleteAction);
             }
           }
         });
@@ -1782,9 +1892,28 @@ export class TorrentManager {
     }
 
     this._applyActiveSelections(torrent);
+    this.lanDiscovery?.announceTorrent(hash);
     this.saveSession();
     this.logger.info("Torrent", `Resumed ${torrent.name || hash}`);
     return true;
+  }
+
+  async addPeerToTorrent(infoHash, peerAddr) {
+    const torrent = await this.findTorrent(infoHash);
+    if (!torrent || torrent.destroyed) return { ok: false, error: "Torrent not found" };
+    const clean = String(peerAddr || "").trim();
+    if (!clean || !clean.includes(":")) {
+      return { ok: false, error: "Invalid peer address (use IP:Port, e.g. 192.168.1.25:51413)" };
+    }
+    try {
+      const added = Boolean(torrent.addPeer(clean, "manual"));
+      if (added) {
+        this.logger.info("Peers", `Manually added peer ${clean} to "${torrent.name || torrent.infoHash}"`);
+      }
+      return { ok: true, added };
+    } catch (err) {
+      return { ok: false, error: err?.message || "Failed to add peer" };
+    }
   }
 
   async stopAll() {
@@ -1818,7 +1947,12 @@ export class TorrentManager {
       const resolvedBase = path.resolve(torrentPath);
       const safeTarget = sanitizeFilePath(resolvedBase, torrentName);
       if (safeTarget !== resolvedBase && fs.existsSync(safeTarget)) {
-        fs.rmSync(safeTarget, { recursive: true, force: true });
+        const st = fs.lstatSync(safeTarget);
+        if (st.isSymbolicLink()) {
+          fs.unlinkSync(safeTarget);
+        } else {
+          fs.rmSync(safeTarget, { recursive: true, force: true });
+        }
       }
     } catch (e) {
       this.logger.error("Delete Files Error", e.message, { alwaysConsole: true });
@@ -1981,6 +2115,97 @@ export class TorrentManager {
     return count;
   }
 
+  _isPieceActive(t, p) {
+    const pieceObj = Array.isArray(t.pieces) ? t.pieces[p] : null;
+    const resArr = t._reservations && t._reservations[p];
+    return Boolean(
+      (resArr && resArr.length > 0 && resArr.some(Boolean)) ||
+      (pieceObj && pieceObj.missing < pieceObj.length)
+    );
+  }
+
+  _buildRangePieceStrip(t, startPiece, endPiece, maxCells) {
+    const span = endPiece - startPiece + 1;
+    if (span <= 0) return [];
+    const cellCount = Math.min(span, maxCells);
+    if (t.done) return new Array(cellCount).fill(2);
+
+    const strip = new Array(cellCount);
+    for (let c = 0; c < cellCount; c += 1) {
+      const segStart = startPiece + Math.floor((c * span) / cellCount);
+      const segEnd = startPiece + Math.max((segStart - startPiece) + 1, Math.floor(((c + 1) * span) / cellCount));
+      const segSpan = segEnd - segStart;
+      const step = segSpan <= 4 ? 1 : Math.floor(segSpan / 4);
+      let allVerified = true;
+      let anyActive = false;
+
+      for (let p = segStart; p < segEnd; p += step) {
+        const verified = Boolean(t.bitfield && t.bitfield.get(p));
+        if (!verified) {
+          allVerified = false;
+          if (this._isPieceActive(t, p)) {
+            anyActive = true;
+          }
+        } else {
+          anyActive = true;
+        }
+      }
+
+      strip[c] = allVerified ? 2 : anyActive ? 1 : 0;
+    }
+    return strip;
+  }
+
+  _buildFilePieceInfo(t, f, torrentTotalPieces) {
+    if (
+      torrentTotalPieces <= 0 ||
+      typeof f._startPiece !== "number" ||
+      typeof f._endPiece !== "number" ||
+      f._startPiece < 0 ||
+      f._endPiece < f._startPiece
+    ) {
+      return {
+        startPiece: null,
+        endPiece: null,
+        totalPieces: 0,
+        verifiedPieces: 0,
+        activePieces: 0,
+        pieceStrip: []
+      };
+    }
+
+    const startPiece = Math.max(0, f._startPiece);
+    const endPiece = Math.min(torrentTotalPieces - 1, f._endPiece);
+    const totalPieces = endPiece >= startPiece ? endPiece - startPiece + 1 : 0;
+    if (totalPieces === 0) {
+      return { startPiece: null, endPiece: null, totalPieces: 0, verifiedPieces: 0, activePieces: 0, pieceStrip: [] };
+    }
+
+    let verifiedPieces = 0;
+    let activePieces = 0;
+    if (t.done || f.done) {
+      verifiedPieces = totalPieces;
+    } else if (t.bitfield) {
+      for (let p = startPiece; p <= endPiece; p += 1) {
+        if (t.bitfield.get(p)) {
+          verifiedPieces += 1;
+        } else if (this._isPieceActive(t, p)) {
+          activePieces += 1;
+        }
+      }
+    }
+
+    const pieceStrip = this._buildRangePieceStrip(t, startPiece, endPiece, 24);
+    return {
+      startPiece,
+      endPiece,
+      totalPieces,
+      verifiedPieces,
+      activePieces,
+      pieceStrip
+    };
+  }
+
   _buildPieceMap(t) {
     const totalPieces = Array.isArray(t.pieces) ? t.pieces.length : 0;
     if (totalPieces === 0) return { pieceMap: [], totalPieces: 0, verifiedPieces: 0 };
@@ -2001,32 +2226,7 @@ export class TorrentManager {
     }
 
     const verifiedPieces = this._countVerifiedPieces(t, totalPieces);
-    const pieceMap = new Array(cellCount);
-
-    for (let c = 0; c < cellCount; c += 1) {
-      const startIdx = Math.floor((c * totalPieces) / cellCount);
-      const endIdx = Math.max(startIdx + 1, Math.floor(((c + 1) * totalPieces) / cellCount));
-      const span = endIdx - startIdx;
-      const step = span <= 4 ? 1 : Math.floor(span / 4);
-      let allVerified = true;
-      let anyActive = false;
-
-      for (let p = startIdx; p < endIdx; p += step) {
-        const verified = Boolean(t.bitfield && t.bitfield.get(p));
-        if (!verified) {
-          allVerified = false;
-          const pieceObj = t.pieces[p];
-          const resArr = t._reservations && t._reservations[p];
-          if ((resArr && resArr.length > 0 && resArr.some(Boolean)) || (pieceObj && pieceObj.missing < pieceObj.length)) {
-            anyActive = true;
-          }
-        } else {
-          anyActive = true;
-        }
-      }
-
-      pieceMap[c] = allVerified ? 2 : anyActive ? 1 : 0;
-    }
+    const pieceMap = this._buildRangePieceStrip(t, 0, totalPieces - 1, maxCells);
 
     const value = { pieceMap, totalPieces, verifiedPieces };
     t._pieceMapCache = { key: cacheKey, at: now, value };
@@ -2190,7 +2390,8 @@ export class TorrentManager {
 
     const now = Date.now();
     const isPaused = this.pausedTorrents.has(t.infoHash);
-    const cacheKey = `${t.done}:${t.downloaded || 0}:${t._prioVersion || 0}:${rawFiles.length}:${isPaused}`;
+    const torrentTotalPieces = Array.isArray(t.pieces) ? t.pieces.length : 0;
+    const cacheKey = `${t.done}:${t.downloaded || 0}:${t._verifyChecked || 0}:${t._prioVersion || 0}:${rawFiles.length}:${isPaused}`;
     if (
       t._filesCache &&
       t._filesCache.key === cacheKey &&
@@ -2203,6 +2404,7 @@ export class TorrentManager {
       const ext = path.extname(f.name).toLowerCase();
       const isMedia = [".mp4", ".mkv", ".webm", ".avi", ".mov", ".mp3", ".wav", ".flac"].includes(ext);
       const filePriority = prioMap?.get(index) || "normal";
+      const pieceInfo = this._buildFilePieceInfo(t, f, torrentTotalPieces);
 
       let fileDownloaded = 0;
       if (f.length === 0 || f.done || t.done) {
@@ -2233,7 +2435,8 @@ export class TorrentManager {
         progress: fileProgress,
         priority: filePriority,
         selected: filePriority !== "skip",
-        isMedia
+        isMedia,
+        ...pieceInfo
       };
     });
 
@@ -2271,7 +2474,83 @@ export class TorrentManager {
     return this.serializeTorrent(t);
   }
 
+  getPendingPowerAction() {
+    if (!this._pendingCompleteAction) return null;
+    const { action, label, totalSeconds, executeAt } = this._pendingCompleteAction;
+    return {
+      action,
+      label,
+      totalSeconds,
+      remainingSeconds: Math.max(0, Math.ceil((executeAt - Date.now()) / 1000))
+    };
+  }
+
+  cancelPendingCompleteAction() {
+    if (!this._pendingCompleteAction) return false;
+    const prev = this._pendingCompleteAction;
+    if (prev.timer) clearTimeout(prev.timer);
+    this._pendingCompleteAction = null;
+    this.logger.info("Automation", `Cancelled scheduled completion action "${prev.action}"`, { alwaysConsole: true });
+    return true;
+  }
+
+  _triggerOnAllComplete(action) {
+    if (!action || action === "none") return;
+    if (!DELAYED_COMPLETE_ACTIONS.has(action)) {
+      this.logger.info("Automation", `All downloads completed -> running "${action}"`, { alwaysConsole: true });
+      this.onAllComplete?.(action);
+      return;
+    }
+
+    if (this._pendingCompleteAction?.timer) {
+      clearTimeout(this._pendingCompleteAction.timer);
+    }
+
+    const totalSeconds = Math.max(0, Math.round(this._completeGraceMs / 1000));
+    const label = COMPLETE_ACTION_LABELS[action] || `Running ${action}`;
+    if (totalSeconds === 0) {
+      this._pendingCompleteAction = { action, label, totalSeconds: 0, executeAt: Date.now(), timer: null };
+      this.executePendingCompleteActionNow();
+      return;
+    }
+
+    const executeAt = Date.now() + this._completeGraceMs;
+    const timer = setTimeout(() => {
+      this.executePendingCompleteActionNow().catch((err) => {
+        this.logger.error("Automation Error", err?.message || String(err), { alwaysConsole: true });
+      });
+    }, this._completeGraceMs);
+    timer.unref?.();
+
+    this._pendingCompleteAction = { action, label, totalSeconds, executeAt, timer };
+    this.logger.info("Automation", `All downloads finished -> ${label} in ${totalSeconds}s (cancelable)`, { alwaysConsole: true });
+    this.onAllCompleteScheduled?.({ action, label, totalSeconds });
+  }
+
+  async executePendingCompleteActionNow() {
+    const pending = this._pendingCompleteAction;
+    if (!pending) return false;
+    if (pending.timer) clearTimeout(pending.timer);
+    this._pendingCompleteAction = null;
+
+    const { action } = pending;
+    this.logger.info("Automation", `Executing completion action "${action}"`, { alwaysConsole: true });
+    if (action !== "lock") {
+      await this.stopAll().catch(() => {});
+    }
+    this.saveSession();
+    this.onAllComplete?.(action);
+    return true;
+  }
+
   destroy() {
+    if (this.lanDiscovery) {
+      this.lanDiscovery.destroy();
+    }
+    if (this._pendingCompleteAction?.timer) {
+      clearTimeout(this._pendingCompleteAction.timer);
+      this._pendingCompleteAction = null;
+    }
     if (this._lifecycleTimer) {
       clearInterval(this._lifecycleTimer);
       this._lifecycleTimer = null;

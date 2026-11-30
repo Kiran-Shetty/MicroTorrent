@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -6,27 +7,115 @@ import { fileURLToPath } from "node:url";
 import multer from "multer";
 import { WebSocketServer } from "ws";
 import { browseForFolder as defaultBrowseForFolder } from "./platformHelpers.js";
+import { UpdateManager } from "./updater.js";
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const APP_VERSION = (() => {
+const PKG_INFO = (() => {
   try {
-    return JSON.parse(fs.readFileSync(path.resolve(APP_ROOT, "package.json"), "utf8")).version || "1.0.4";
+    return JSON.parse(fs.readFileSync(path.resolve(APP_ROOT, "package.json"), "utf8"));
   } catch {
-    return "1.0.4";
+    return {};
   }
 })();
-const upload = multer({ storage: multer.memoryStorage() });
+const APP_VERSION = PKG_INFO.version || "1.1.0";
+const APP_REPO = PKG_INFO.homepage || "Kiran-Shetty/MicroTorrent";
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024, files: 1 }
+});
+
+const LOCAL_HOSTNAMES = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+function extractHostWithoutPort(rawHost) {
+  if (!rawHost || typeof rawHost !== "string") return "";
+  const trimmed = rawHost.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const endIdx = trimmed.indexOf("]");
+    return endIdx !== -1 ? trimmed.slice(0, endIdx + 1) : trimmed;
+  }
+  const colonIdx = trimmed.indexOf(":");
+  return colonIdx !== -1 ? trimmed.slice(0, colonIdx) : trimmed;
+}
 
 export function createServer(torrentManager, port = 3456, onOpenWindowRequest = null, logger = null, platformHooks = {}) {
   const appLogger = logger || torrentManager?.logger || null;
   const browseForFolder = typeof platformHooks?.browseForFolder === "function"
     ? platformHooks.browseForFolder
     : defaultBrowseForFolder;
-  const app = express();
-  const server = http.createServer(app);
-  const wss = new WebSocketServer({ server });
+  const updateManager = platformHooks?.updateManager instanceof UpdateManager
+    ? platformHooks.updateManager
+    : new UpdateManager({
+        currentVersion: APP_VERSION,
+        repoSlug: APP_REPO,
+        logger: appLogger,
+        onBeforeInstall: async () => {
+          torrentManager?.saveSession?.();
+          await torrentManager?.stopAll?.().catch(() => {});
+        }
+      });
+  const authToken = typeof platformHooks?.authToken === "string" && platformHooks.authToken.length > 0
+    ? platformHooks.authToken
+    : "";
+  const isAuthorized = (req) => {
+    if (!authToken) return true;
+    const provided = req?.headers?.["x-microtorrent-token"];
+    if (typeof provided !== "string" || provided.length !== authToken.length) return false;
+    try {
+      return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(authToken));
+    } catch {
+      return false;
+    }
+  };
 
-  app.use(express.json());
+  const app = express();
+  app.disable("x-powered-by");
+  const server = http.createServer(app);
+
+  const isLocalHostHeader = (req) => {
+    const hostHeader = req?.headers?.host;
+    if (!hostHeader) return true;
+    return LOCAL_HOSTNAMES.has(extractHostWithoutPort(hostHeader));
+  };
+
+  const isTrustedOrigin = (req) => {
+    const fetchSite = String(req?.headers?.["sec-fetch-site"] || "").toLowerCase();
+    if (fetchSite === "cross-site") return false;
+    const origin = req?.headers?.origin;
+    if (!origin) return true;
+    try {
+      const parsed = new URL(origin);
+      if (!LOCAL_HOSTNAMES.has(parsed.hostname.toLowerCase())) return false;
+      const boundPort = server.address()?.port;
+      if (boundPort && parsed.port && Number(parsed.port) !== boundPort) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const wss = new WebSocketServer({
+    server,
+    verifyClient: ({ req }) => isAuthorized(req) && isLocalHostHeader(req) && isTrustedOrigin(req)
+  });
+
+  app.use((req, res, next) => {
+    if (!isLocalHostHeader(req) || !isAuthorized(req)) {
+      return res.status(403).type("text/plain").send("Forbidden: MicroTorrent local access denied.");
+    }
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !isTrustedOrigin(req)) {
+      return res.status(403).json({ error: "Forbidden cross-origin request." });
+    }
+    res.setHeader(
+      "Content-Security-Policy",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    next();
+  });
+
+  app.use(express.json({ limit: "1mb" }));
   app.use(express.static(path.resolve(APP_ROOT, "public")));
 
   if (appLogger) {
@@ -251,6 +340,18 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
     }
   });
 
+  app.post("/api/torrents/:infoHash/peers", async (req, res) => {
+    try {
+      const result = await torrentManager.addPeerToTorrent(req.params.infoHash, req.body?.peer);
+      if (!result.ok) {
+        return res.status(400).json(result);
+      }
+      res.json(result);
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
   app.post("/api/torrents/:infoHash/queue", async (req, res) => {
     try {
       const direction = req.body?.direction;
@@ -365,9 +466,62 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
   app.post("/api/settings", (req, res) => {
     try {
       torrentManager.setSettings(req.body || {});
-      res.json(torrentManager.getSettings());
+      const updated = torrentManager.getSettings();
+      if (typeof platformHooks?.onUiThemeChange === "function" && req.body?.ui && typeof req.body.ui.theme === "string") {
+        platformHooks.onUiThemeChange(updated.ui?.theme || "system");
+      }
+      res.json(updated);
     } catch (e) {
       res.status(400).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/automation/power-action/cancel", (req, res) => {
+    const cancelled = torrentManager.cancelPendingCompleteAction();
+    res.json({ ok: true, cancelled });
+  });
+
+  app.post("/api/automation/power-action/now", async (req, res) => {
+    try {
+      const executed = await torrentManager.executePendingCompleteActionNow();
+      res.json({ ok: true, executed });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.get("/api/updates/status", (req, res) => {
+    res.json(updateManager.getState());
+  });
+
+  app.post("/api/updates/check", async (req, res) => {
+    const state = await updateManager.checkForUpdates();
+    res.json(state);
+  });
+
+  app.post("/api/updates/download", async (req, res) => {
+    try {
+      const cur = updateManager.getState();
+      if (!cur.assetUrl) {
+        await updateManager.checkForUpdates();
+      }
+      const next = updateManager.getState();
+      if (!next.assetUrl) {
+        return res.status(404).json({ ok: false, error: next.error || "No release installer asset found for this platform", state: next });
+      }
+      updateManager.downloadUpdate().catch(() => {});
+      res.json({ ok: true, state: updateManager.getState() });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message, state: updateManager.getState() });
+    }
+  });
+
+  app.post("/api/updates/install", async (req, res) => {
+    try {
+      const state = await updateManager.installUpdate();
+      res.json({ ok: true, state });
+    } catch (e) {
+      res.status(500).json({ ok: false, error: e.message, state: updateManager.getState() });
     }
   });
 
@@ -412,6 +566,7 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
   // WebSocket Live Broadcasting
   let lastBroadcastLogId = 0;
   let lastBroadcastLogSig = "";
+  let lastBroadcastUpdateSig = "";
 
   wss.on("connection", (ws) => {
     if (ws.readyState === 1) {
@@ -419,7 +574,12 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
       if (entries.length > 0) {
         lastBroadcastLogId = Math.max(lastBroadcastLogId, entries[entries.length - 1].id);
       }
-      ws.send(JSON.stringify({ type: "logs-init", ...getLogStatePayload(), logs: entries }));
+      ws.send(JSON.stringify({
+        type: "logs-init",
+        ...getLogStatePayload(),
+        logs: entries,
+        updateState: updateManager.getState()
+      }));
     }
   });
 
@@ -435,15 +595,23 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
     }
     const logState = getLogStatePayload();
     const logSig = `${logState.loggingEnabled}:${logState.loggingLevel}:${logState.logFile}`;
+    const updState = updateManager.getState();
+    const updSig = `${updState.status}:${updState.latestVersion}:${updState.downloadProgress}:${updState.error}`;
     const payload = {
       type: "update",
       torrents: torrentManager.getAllTorrents(),
       network: torrentManager.getNetworkSnapshot(),
-      schedulerActive: torrentManager.isSchedulerActive()
+      schedulerActive: torrentManager.isSchedulerActive(),
+      onCompleteAction: torrentManager.settings.onCompleteAction || "none",
+      pendingPowerAction: torrentManager.getPendingPowerAction()
     };
     if (logSig !== lastBroadcastLogSig) {
       lastBroadcastLogSig = logSig;
       payload.loggingState = logState;
+    }
+    if (updSig !== lastBroadcastUpdateSig) {
+      lastBroadcastUpdateSig = updSig;
+      payload.updateState = updState;
     }
     if (newLogs) payload.newLogs = newLogs;
 
@@ -460,6 +628,17 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
   server.on("close", () => {
     clearInterval(ticker);
     wss.close();
+  });
+
+  app.use((err, req, res, next) => {
+    if (!err) return next();
+    if (err.code === "LIMIT_FILE_SIZE" || err.type === "entity.too.large") {
+      return res.status(413).json({ error: "Payload or .torrent file exceeds allowed size limit." });
+    }
+    if (err instanceof SyntaxError && err.status === 400) {
+      return res.status(400).json({ error: "Malformed JSON request body." });
+    }
+    return res.status(err.status || 500).json({ error: err.message || "Internal server error." });
   });
 
   return { app, server, wss, port };

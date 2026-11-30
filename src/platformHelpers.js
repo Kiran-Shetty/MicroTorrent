@@ -169,16 +169,94 @@ $notify.Dispose()
 }
 
 /**
+ * Executes a system power action ("lock" | "sleep" | "hibernate" | "restart" | "shutdown")
+ * on the current operating system when requested by completion automation.
+ */
+export function triggerPowerAction(action, onError = null) {
+  const reportErr = (err) => {
+    if (err && typeof onError === "function") onError(err);
+  };
+
+  if (process.platform === "win32") {
+    if (action === "lock") {
+      execFile("rundll32.exe", ["user32.dll,LockWorkStation"], { windowsHide: true }, reportErr);
+    } else if (action === "sleep") {
+      execFile("rundll32.exe", ["powrprof.dll,SetSuspendState", "0,1,0"], { windowsHide: true }, reportErr);
+    } else if (action === "hibernate") {
+      execFile("shutdown.exe", ["/h"], { windowsHide: true }, reportErr);
+    } else if (action === "restart") {
+      execFile("shutdown.exe", ["/r", "/t", "0"], { windowsHide: true }, reportErr);
+    } else if (action === "shutdown") {
+      execFile("shutdown.exe", ["/s", "/t", "0"], { windowsHide: true }, reportErr);
+    }
+    return;
+  }
+
+  if (process.platform === "darwin") {
+    if (action === "lock") {
+      execFile("pmset", ["displaysleepnow"], reportErr);
+    } else if (action === "sleep" || action === "hibernate") {
+      execFile("pmset", ["sleepnow"], reportErr);
+    } else if (action === "restart") {
+      execFile("osascript", ["-e", 'tell app "System Events" to restart'], reportErr);
+    } else if (action === "shutdown") {
+      execFile("osascript", ["-e", 'tell app "System Events" to shut down'], reportErr);
+    }
+    return;
+  }
+
+  if (process.platform === "linux") {
+    if (action === "lock") {
+      runFirstAvailable(
+        [
+          { cmd: "loginctl", args: ["lock-session"] },
+          { cmd: "xdg-screensaver", args: ["lock"] }
+        ],
+        reportErr
+      );
+    } else if (action === "sleep") {
+      runFirstAvailable(
+        [
+          { cmd: "systemctl", args: ["suspend"] },
+          { cmd: "loginctl", args: ["suspend"] }
+        ],
+        reportErr
+      );
+    } else if (action === "hibernate") {
+      runFirstAvailable(
+        [
+          { cmd: "systemctl", args: ["hibernate"] },
+          { cmd: "loginctl", args: ["hibernate"] }
+        ],
+        reportErr
+      );
+    } else if (action === "restart") {
+      runFirstAvailable(
+        [
+          { cmd: "systemctl", args: ["reboot"] },
+          { cmd: "loginctl", args: ["reboot"] },
+          { cmd: "shutdown", args: ["-r", "now"] }
+        ],
+        reportErr
+      );
+    } else if (action === "shutdown") {
+      runFirstAvailable(
+        [
+          { cmd: "systemctl", args: ["poweroff"] },
+          { cmd: "loginctl", args: ["poweroff"] },
+          { cmd: "shutdown", args: ["-h", "now"] }
+        ],
+        reportErr
+      );
+    }
+  }
+}
+
+/**
  * Puts the host system to sleep when requested by completion automation.
  */
 export function sleepSystem() {
-  if (process.platform === "win32") {
-    execFile("rundll32.exe", ["powrprof.dll,SetSuspendState", "0,1,0"], { windowsHide: true }, () => {});
-  } else if (process.platform === "darwin") {
-    execFile("pmset", ["sleepnow"], () => {});
-  } else if (process.platform === "linux") {
-    execFile("systemctl", ["suspend"], () => {});
-  }
+  triggerPowerAction("sleep");
 }
 
 /**

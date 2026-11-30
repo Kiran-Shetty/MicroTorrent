@@ -5,8 +5,9 @@ import { fileURLToPath } from "node:url";
 import SysTray from "systray2";
 import { TorrentManager } from "./torrentManager.js";
 import { createServer } from "./server.js";
-import { showDesktopNotification, sleepSystem, openUrlInBrowser } from "./platformHelpers.js";
+import { showDesktopNotification, triggerPowerAction, openUrlInBrowser } from "./platformHelpers.js";
 import { AppLogger, detectDevMode } from "./logger.js";
+import { UpdateManager } from "./updater.js";
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3456;
@@ -101,16 +102,25 @@ const torrentManager = new TorrentManager({
       showDesktopNotification("Download Complete", torrent.name || "Torrent finished");
     }
   },
+  onAllCompleteScheduled({ label, totalSeconds }) {
+    if (torrentManager.settings.notificationsEnabled !== false) {
+      showDesktopNotification("All Downloads Complete", `${label} in ${totalSeconds}s`);
+    }
+  },
   onAllComplete(action) {
     appLogger.info("Automation", `All downloads finished -> executing action "${action}"`);
+    const logPowerErr = (err) => {
+      appLogger.error("Power Action Error", `${action}: ${err.message}`, { alwaysConsole: true });
+    };
     if (action === "pause-seeding") {
       torrentManager.stopAll().catch((err) => appLogger.error("AllComplete Stop Error", err.message, { alwaysConsole: true }));
     } else if (action === "exit") {
-      setTimeout(() => cleanup(), 1500).unref?.();
-    } else if (action === "sleep") {
-      torrentManager.stopAll().catch(() => {}).finally(() => {
-        setTimeout(() => sleepSystem(), 1500).unref?.();
-      });
+      cleanup();
+    } else if (action === "lock" || action === "sleep" || action === "hibernate") {
+      triggerPowerAction(action, logPowerErr);
+    } else if (action === "restart" || action === "shutdown") {
+      triggerPowerAction(action, logPowerErr);
+      setTimeout(() => cleanup(), 400).unref?.();
     }
   }
 });
@@ -119,7 +129,31 @@ function launchDesktopWindow() {
   openUrlInBrowser(`http://localhost:${PORT}`);
 }
 
-const { server } = createServer(torrentManager, PORT, launchDesktopWindow, appLogger);
+const pkgMeta = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.resolve(APP_ROOT, "package.json"), "utf8"));
+  } catch {
+    return {};
+  }
+})();
+
+const updateManager = new UpdateManager({
+  currentVersion: pkgMeta.version || "1.1.0",
+  repoSlug: pkgMeta.homepage || "Kiran-Shetty/MicroTorrent",
+  logger: appLogger,
+  onBeforeInstall: async () => {
+    torrentManager?.saveSession();
+    await torrentManager?.stopAll().catch(() => {});
+  },
+  onTriggerQuit: () => cleanup()
+});
+
+const { server } = createServer(torrentManager, PORT, launchDesktopWindow, appLogger, { updateManager });
+if (torrentManager.settings.autoCheckUpdates !== false) {
+  setTimeout(() => {
+    updateManager.checkForUpdates({ silent: true }).catch(() => {});
+  }, 6000).unref?.();
+}
 
 // System Tray Setup
 let systray = null;

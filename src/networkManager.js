@@ -41,6 +41,39 @@ function isLoopbackHost(host) {
   return clean === "localhost" || clean === "::1" || clean.startsWith("127.");
 }
 
+export function ipv4ToInt(ip) {
+  if (typeof ip !== "string") return null;
+  const parts = ip.trim().split(".");
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null;
+    const oct = Number(part);
+    if (oct < 0 || oct > 255) return null;
+    num = ((num << 8) | oct) >>> 0;
+  }
+  return num;
+}
+
+export function intToIpv4(num) {
+  return `${(num >>> 24) & 255}.${(num >>> 16) & 255}.${(num >>> 8) & 255}.${num & 255}`;
+}
+
+export function isSameIpv4Subnet(ipA, ipB, netmask = "255.255.255.0") {
+  const a = ipv4ToInt(ipA);
+  const b = ipv4ToInt(ipB);
+  const mask = ipv4ToInt(netmask || "255.255.255.0");
+  if (a === null || b === null || mask === null) return false;
+  return (a & mask) === (b & mask);
+}
+
+export function computeBroadcastIpv4(ip, netmask = "255.255.255.0") {
+  const addr = ipv4ToInt(ip);
+  const mask = ipv4ToInt(netmask || "255.255.255.0");
+  if (addr === null || mask === null) return null;
+  return intToIpv4((addr | (~mask >>> 0)) >>> 0);
+}
+
 export class NetworkManager {
   constructor(options = {}) {
     this.logger = options.logger || null;
@@ -197,6 +230,10 @@ export class NetworkManager {
     const adapters = this.getActiveAdapters();
 
     if (ipVersion === 4) {
+      const lanMatch = adapters.find((a) => a.ipv4 && isSameIpv4Subnet(cleanHost, a.ipv4, a.netmask));
+      if (lanMatch) {
+        return { name: lanMatch.name, address: lanMatch.ipv4, family: 4 };
+      }
       const chosen = this._pickHealthyCandidate(adapters.filter((a) => Boolean(a.ipv4)), "_rrIndex4");
       return chosen ? { name: chosen.name, address: chosen.ipv4, family: 4 } : null;
     }

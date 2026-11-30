@@ -1,15 +1,18 @@
 import electron from "electron";
-const { app, BrowserWindow, Tray, Menu, dialog, shell, Notification, nativeImage } = electron;
+const { app, BrowserWindow, Tray, Menu, dialog, shell, Notification, nativeImage, nativeTheme, session } = electron;
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TorrentManager } from "../src/torrentManager.js";
 import { createServer } from "../src/server.js";
 import { AppLogger, detectDevMode } from "../src/logger.js";
-import { sleepSystem } from "../src/platformHelpers.js";
+import { triggerPowerAction } from "../src/platformHelpers.js";
+import { UpdateManager } from "../src/updater.js";
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PREFERRED_PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3456;
+const PREFERRED_PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 0;
+const DESKTOP_AUTH_TOKEN = crypto.randomBytes(24).toString("hex");
 
 function extractTorrentSource(argv = []) {
   return (
@@ -42,10 +45,35 @@ let trayUpdateTimer = null;
 let lastTrayTooltip = "";
 let server = null;
 let torrentManager = null;
+let updateManager = null;
 let appLogger = null;
 let serverUrl = "";
 let isQuitting = false;
+let currentUiTheme = "system";
 const pendingInitialSources = [];
+
+function resolveElectronBgColor(uiTheme = currentUiTheme) {
+  if (uiTheme === "midnight") return "#090a0d";
+  if (uiTheme === "light") return "#f5f7fa";
+  if (uiTheme === "dark") return "#18191c";
+  return nativeTheme.shouldUseDarkColors ? "#18191c" : "#f5f7fa";
+}
+
+function applyElectronTheme(uiTheme = "system") {
+  currentUiTheme = ["system", "dark", "midnight", "light"].includes(uiTheme) ? uiTheme : "system";
+  if (nativeTheme) {
+    nativeTheme.themeSource = currentUiTheme === "midnight" ? "dark" : currentUiTheme;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(resolveElectronBgColor(currentUiTheme));
+  }
+}
+
+nativeTheme?.on("updated", () => {
+  if (currentUiTheme === "system" && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setBackgroundColor(resolveElectronBgColor("system"));
+  }
+});
 
 const initialArgSource = extractTorrentSource(process.argv.slice(1));
 if (initialArgSource) {
@@ -111,17 +139,33 @@ function createMainWindow(url) {
     minHeight: 560,
     title: "MicroTorrent",
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
-    backgroundColor: "#18191c",
+    backgroundColor: resolveElectronBgColor(),
     autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      sandbox: true
     }
   });
 
   if (process.platform !== "darwin") {
     mainWindow.setMenuBarVisibility(false);
   }
+
+  const allowedOrigin = new URL(url).origin;
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    try {
+      if (new URL(targetUrl).origin !== allowedOrigin) {
+        event.preventDefault();
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+  mainWindow.webContents.on("will-attach-webview", (event) => {
+    event.preventDefault();
+  });
 
   mainWindow.loadURL(url);
 
@@ -179,6 +223,14 @@ function createSystemTray() {
           torrentManager?.resumeAll().catch((err) => {
             appLogger?.error("Tray Resume All Error", err.message, { alwaysConsole: true });
           });
+        }
+      },
+      { type: "separator" },
+      {
+        label: "Check for Updates...",
+        click: () => {
+          showAndFocusWindow();
+          updateManager?.checkForUpdates().catch(() => {});
         }
       },
       { type: "separator" },
@@ -277,21 +329,57 @@ if (gotSingleLock) {
           }).show();
         }
       },
+      onAllCompleteScheduled({ label, totalSeconds }) {
+        if (Notification.isSupported()) {
+          const notif = new Notification({
+            title: "All Downloads Complete",
+            body: `${label} in ${totalSeconds}s — click to cancel`,
+            icon: fs.existsSync(notifyIcon) ? notifyIcon : undefined
+          });
+          notif.on("click", () => showAndFocusWindow());
+          notif.show();
+        }
+      },
       onAllComplete(action) {
+        const logPowerErr = (err) => {
+          appLogger?.error("Power Action Error", `${action}: ${err.message}`, { alwaysConsole: true });
+        };
         if (action === "pause-seeding") {
           torrentManager.stopAll().catch(() => {});
         } else if (action === "exit") {
           isQuitting = true;
-          setTimeout(() => app.quit(), 1500).unref?.();
-        } else if (action === "sleep") {
-          torrentManager.stopAll().catch(() => {}).finally(() => {
-            setTimeout(() => sleepSystem(), 1500).unref?.();
-          });
+          app.quit();
+        } else if (action === "lock" || action === "sleep" || action === "hibernate") {
+          triggerPowerAction(action, logPowerErr);
+        } else if (action === "restart" || action === "shutdown") {
+          isQuitting = true;
+          triggerPowerAction(action, logPowerErr);
+          setTimeout(() => app.quit(), 400).unref?.();
         }
       }
     });
 
+    updateManager = new UpdateManager({
+      currentVersion: app.getVersion(),
+      repoSlug: "Kiran-Shetty/MicroTorrent",
+      updateDir: path.join(userDataDir, "updates"),
+      logger: appLogger,
+      onBeforeInstall: async () => {
+        torrentManager?.saveSession();
+        await torrentManager?.stopAll().catch(() => {});
+      },
+      onTriggerQuit: () => {
+        isQuitting = true;
+        app.quit();
+      }
+    });
+
     const platformHooks = {
+      authToken: DESKTOP_AUTH_TOKEN,
+      updateManager,
+      onUiThemeChange: (themeName) => {
+        applyElectronTheme(themeName);
+      },
       browseForFolder: async (initialDir = "") => {
         const result = await dialog.showOpenDialog(mainWindow || undefined, {
           title: "Select Download Directory",
@@ -305,18 +393,33 @@ if (gotSingleLock) {
       }
     };
 
+    applyElectronTheme(torrentManager.getSettings()?.ui?.theme || "system");
+
     const created = createServer(torrentManager, PREFERRED_PORT, showAndFocusWindow, appLogger, platformHooks);
     server = created.server;
 
     const boundPort = await listenWithFallback(server, PREFERRED_PORT);
     serverUrl = `http://127.0.0.1:${boundPort}`;
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+      { urls: [`http://127.0.0.1:${boundPort}/*`, `ws://127.0.0.1:${boundPort}/*`] },
+      (details, callback) => {
+        details.requestHeaders["X-MicroTorrent-Token"] = DESKTOP_AUTH_TOKEN;
+        callback({ requestHeaders: details.requestHeaders });
+      }
+    );
     appLogger.info(
       "App",
-      `MicroTorrent v${app.getVersion()} ready at ${serverUrl} (level=${appLogger.level}${appLogger.logFile ? `, file=${appLogger.logFile}` : ""})`
+      `MicroTorrent v${app.getVersion()} ready (desktop-isolated, port=${boundPort}, level=${appLogger.level}${appLogger.logFile ? `, file=${appLogger.logFile}` : ""})`
     );
 
     createSystemTray();
     createMainWindow(serverUrl);
+
+    if (torrentManager.settings.autoCheckUpdates !== false) {
+      setTimeout(() => {
+        updateManager?.checkForUpdates({ silent: true }).catch(() => {});
+      }, 6000).unref?.();
+    }
 
     while (pendingInitialSources.length > 0) {
       const src = pendingInitialSources.shift();

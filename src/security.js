@@ -57,3 +57,30 @@ export function validateMagnetURI(uri) {
 
   return false;
 }
+
+/**
+ * Returns true if targetPath resolves directly to a filesystem root or protected OS system directory.
+ */
+export function isUnsafeSystemPath(targetPath) {
+  if (!targetPath || typeof targetPath !== "string") return false;
+  const resolved = path.resolve(targetPath);
+  const parsed = path.parse(resolved);
+  if (resolved === parsed.root) return true;
+
+  if (process.platform === "win32") {
+    const lower = resolved.toLowerCase().replace(/[/\\]+$/, "");
+    const winRoot = (process.env.SystemRoot || "C:\\Windows").toLowerCase().replace(/[/\\]+$/, "");
+    const sysDirs = [
+      winRoot,
+      path.join(parsed.root, "windows").toLowerCase(),
+      path.join(parsed.root, "program files").toLowerCase(),
+      path.join(parsed.root, "program files (x86)").toLowerCase(),
+      path.join(parsed.root, "programdata").toLowerCase()
+    ];
+    return sysDirs.some((dir) => lower === dir || lower.startsWith(`${dir}\\`));
+  }
+
+  const normalized = resolved.replace(/\/+$/, "");
+  const unixDirs = ["/bin", "/sbin", "/usr", "/etc", "/boot", "/dev", "/proc", "/sys", "/System", "/Library"];
+  return unixDirs.some((dir) => normalized === dir || normalized.startsWith(`${dir}/`));
+}
