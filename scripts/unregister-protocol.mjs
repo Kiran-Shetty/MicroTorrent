@@ -1,4 +1,4 @@
-import { execSync, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,17 +8,17 @@ console.log(`Unregistering MicroTorrent associations (${process.platform})...`);
 try {
   if (process.platform === "win32") {
     try {
-      execSync(`reg delete "HKCU\\Software\\Classes\\magnet" /f`);
+      execFileSync("reg", ["delete", "HKCU\\Software\\Classes\\magnet", "/f"]);
       console.log("✓ 'magnet:' protocol unregistered.");
     } catch {}
 
     try {
-      execSync(`reg delete "HKCU\\Software\\Classes\\.torrent" /f`);
+      execFileSync("reg", ["delete", "HKCU\\Software\\Classes\\.torrent", "/f"]);
       console.log("✓ '.torrent' association unregistered.");
     } catch {}
 
     try {
-      execSync(`reg delete "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile" /f`);
+      execFileSync("reg", ["delete", "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile", "/f"]);
     } catch {}
   } else if (process.platform === "linux") {
     const desktopFile = path.join(os.homedir(), ".local", "share", "applications", "microtorrent.desktop");

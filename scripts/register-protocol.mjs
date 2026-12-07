@@ -1,4 +1,4 @@
-import { execSync, execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,18 +12,18 @@ console.log(`Registering MicroTorrent as default handler for 'magnet:' and '.tor
 
 try {
   if (process.platform === "win32") {
-    const command = `\\"${nodePath}\\" \\"${mainPath}\\" \\"%1\\"`;
+    const command = `"${nodePath}" "${mainPath}" "%1"`;
 
-    execSync(`reg add "HKCU\\Software\\Classes\\magnet" /ve /t REG_SZ /d "URL:BitTorrent Magnet Link" /f`);
-    execSync(`reg add "HKCU\\Software\\Classes\\magnet" /v "URL Protocol" /t REG_SZ /d "" /f`);
-    execSync(`reg add "HKCU\\Software\\Classes\\magnet\\DefaultIcon" /ve /t REG_SZ /d "${iconIcoPath},0" /f`);
-    execSync(`reg add "HKCU\\Software\\Classes\\magnet\\shell\\open\\command" /ve /t REG_SZ /d "${command}" /f`);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\magnet", "/ve", "/t", "REG_SZ", "/d", "URL:BitTorrent Magnet Link", "/f"]);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\magnet", "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"]);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\magnet\\DefaultIcon", "/ve", "/t", "REG_SZ", "/d", `${iconIcoPath},0`, "/f"]);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\magnet\\shell\\open\\command", "/ve", "/t", "REG_SZ", "/d", command, "/f"]);
     console.log("✓ 'magnet:' protocol registered successfully in HKCU.");
 
-    execSync(`reg add "HKCU\\Software\\Classes\\.torrent" /ve /t REG_SZ /d "MicroTorrent.TorrentFile" /f`);
-    execSync(`reg add "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile" /ve /t REG_SZ /d "BitTorrent Document" /f`);
-    execSync(`reg add "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile\\DefaultIcon" /ve /t REG_SZ /d "${iconIcoPath},0" /f`);
-    execSync(`reg add "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile\\shell\\open\\command" /ve /t REG_SZ /d "${command}" /f`);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\.torrent", "/ve", "/t", "REG_SZ", "/d", "MicroTorrent.TorrentFile", "/f"]);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile", "/ve", "/t", "REG_SZ", "/d", "BitTorrent Document", "/f"]);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile\\DefaultIcon", "/ve", "/t", "REG_SZ", "/d", `${iconIcoPath},0`, "/f"]);
+    execFileSync("reg", ["add", "HKCU\\Software\\Classes\\MicroTorrent.TorrentFile\\shell\\open\\command", "/ve", "/t", "REG_SZ", "/d", command, "/f"]);
     console.log("✓ '.torrent' file extension registered successfully in HKCU.");
   } else if (process.platform === "linux") {
     const appsDir = path.join(os.homedir(), ".local", "share", "applications");

@@ -287,6 +287,17 @@ export function openPathInExplorer(targetPath) {
  * falling back to the OS default browser.
  */
 export function openUrlInBrowser(url) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    return;
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    return;
+  }
+  const safeUrl = parsedUrl.href;
+
   const spawnDetached = (cmd, args) => {
     const child = spawn(cmd, args, { detached: true, stdio: "ignore" });
     child.unref();
@@ -302,9 +313,9 @@ export function openUrlInBrowser(url) {
     ];
     const match = candidates.find((p) => fs.existsSync(p));
     if (match) {
-      spawnDetached(match, [`--app=${url}`, "--window-size=1080,720"]);
+      spawnDetached(match, [`--app=${safeUrl}`, "--window-size=1080,720"]);
     } else {
-      execFile("cmd.exe", ["/c", "start", "", url], { windowsHide: true }, () => {});
+      execFile("rundll32.exe", ["url.dll,FileProtocolHandler", safeUrl], { windowsHide: true }, () => {});
     }
     return;
   }
@@ -317,9 +328,9 @@ export function openUrlInBrowser(url) {
     ];
     const match = candidates.find((p) => fs.existsSync(p));
     if (match) {
-      spawnDetached(match, [`--app=${url}`, "--window-size=1080,720"]);
+      spawnDetached(match, [`--app=${safeUrl}`, "--window-size=1080,720"]);
     } else {
-      execFile("open", [url], () => {});
+      execFile("open", [safeUrl], () => {});
     }
     return;
   }

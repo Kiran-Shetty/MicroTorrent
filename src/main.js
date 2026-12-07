@@ -16,7 +16,7 @@ const args = process.argv.slice(2);
 // Check if another instance is already running
 async function checkRunningInstance() {
   return new Promise((resolve) => {
-    const req = http.get(`http://localhost:${PORT}/api/ping`, (res) => {
+    const req = http.get(`http://127.0.0.1:${PORT}/api/ping`, (res) => {
       resolve(res.statusCode === 200);
     });
     req.on("error", () => resolve(false));
@@ -29,7 +29,7 @@ async function checkRunningInstance() {
 
 // Forward argument to running instance
 async function forwardToRunningInstance(inputArg) {
-  const baseUrl = `http://localhost:${PORT}`;
+  const baseUrl = `http://127.0.0.1:${PORT}`;
   try {
     if (inputArg.startsWith("magnet:")) {
       const res = await fetch(`${baseUrl}/api/torrents/magnet`, {
@@ -38,7 +38,7 @@ async function forwardToRunningInstance(inputArg) {
         body: JSON.stringify({ magnetURI: inputArg })
       });
       if (res.ok) {
-        console.log("✓ Magnet link forwarded to running MicroTorrent instance.");
+        process.stdout.write("✓ Magnet link forwarded to running MicroTorrent instance.\n");
       } else {
         console.error("Failed to forward magnet link:", await res.text());
       }
@@ -51,13 +51,13 @@ async function forwardToRunningInstance(inputArg) {
         body: formData
       });
       if (res.ok) {
-        console.log("✓ Torrent file forwarded to running MicroTorrent instance.");
+        process.stdout.write("✓ Torrent file forwarded to running MicroTorrent instance.\n");
       } else {
         console.error("Failed to forward torrent file:", await res.text());
       }
     } else {
       await fetch(`${baseUrl}/api/open-window`, { method: "POST" });
-      console.log("✓ Restored MicroTorrent window.");
+      process.stdout.write("✓ Restored MicroTorrent window.\n");
     }
   } catch (err) {
     console.error("Failed to communicate with running MicroTorrent instance:", err.message);
@@ -126,7 +126,7 @@ const torrentManager = new TorrentManager({
 });
 
 function launchDesktopWindow() {
-  openUrlInBrowser(`http://localhost:${PORT}`);
+  openUrlInBrowser(`http://127.0.0.1:${PORT}`);
 }
 
 const pkgMeta = (() => {
@@ -248,19 +248,25 @@ function setupSystemTray() {
       }
     });
 
-    console.log("✓ System Tray initialized (closing the window will keep downloads active in the background).");
+    process.stdout.write("✓ System Tray initialized (closing the window will keep downloads active in the background).\n");
   } catch (err) {
     console.warn("System tray could not be initialized:", err.message);
   }
 }
 
-server.listen(PORT, () => {
-  const url = `http://localhost:${PORT}`;
-  console.log(`\n======================================================`);
-  console.log(`  MicroTorrent Background Daemon Active!              `);
-  console.log(`  Web Dashboard: ${url}                             `);
-  console.log(`  Close window anytime: continues in System Tray      `);
-  console.log(`======================================================\n`);
+server.listen(PORT, "127.0.0.1", () => {
+  const url = `http://127.0.0.1:${PORT}`;
+  process.stdout.write(
+    [
+      "",
+      "======================================================",
+      "  MicroTorrent Background Daemon Active!              ",
+      `  Web Dashboard: ${url}                             `,
+      "  Close window anytime: continues in System Tray      ",
+      "======================================================",
+      ""
+    ].join("\n") + "\n"
+  );
   if (appLogger.enabled) {
     appLogger.info("App", `Application logging active (level=${appLogger.level}${appLogger.logFile ? `, file=${appLogger.logFile}` : ""})`);
   }
@@ -285,7 +291,7 @@ let shuttingDown = false;
 function cleanup() {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log("\nStopping MicroTorrent and saving session...");
+  process.stdout.write("\nStopping MicroTorrent and saving session...\n");
   if (trayUpdateTimer) {
     clearInterval(trayUpdateTimer);
     trayUpdateTimer = null;

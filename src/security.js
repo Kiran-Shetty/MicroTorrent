@@ -22,9 +22,12 @@ export function sanitizeFilePath(baseDir, relativePath) {
   const resolvedBase = path.resolve(baseDir);
   const resolvedTarget = path.resolve(resolvedBase, cleaned);
 
-  // Enforce boundary check
+  // Enforce boundary check (case-insensitive on Windows filesystems)
   const baseWithSep = resolvedBase.endsWith(path.sep) ? resolvedBase : resolvedBase + path.sep;
-  if (!resolvedTarget.startsWith(baseWithSep) && resolvedTarget !== resolvedBase) {
+  const targetCmp = process.platform === "win32" ? resolvedTarget.toLowerCase() : resolvedTarget;
+  const baseCmp = process.platform === "win32" ? resolvedBase.toLowerCase() : resolvedBase;
+  const baseSepCmp = process.platform === "win32" ? baseWithSep.toLowerCase() : baseWithSep;
+  if (!targetCmp.startsWith(baseSepCmp) && targetCmp !== baseCmp) {
     // If it attempted to escape, safely sanitize by flattening leading traversal dots
     const safeName = path.basename(cleaned);
     return path.join(resolvedBase, safeName);
