@@ -1,3 +1,14 @@
+!macro customHeader
+  ShowInstDetails show
+  !ifdef BUILD_UNINSTALLER
+    ShowUninstDetails show
+  !endif
+!macroend
+
+!macro customInstall
+  DetailPrint "Finalizing ${PRODUCT_NAME} setup..."
+!macroend
+
 !macro customUnInstallSection
   Section /o "un.Delete Logs & Update Cache" SEC_UN_LOGS
     ${ifNot} ${isUpdated}

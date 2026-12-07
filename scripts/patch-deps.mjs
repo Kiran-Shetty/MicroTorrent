@@ -29,11 +29,43 @@ export function applyDependencyPatches(baseDir = ROOT) {
     return src.includes(target) ? src.replaceAll(target, replacement) : src;
   });
 
-  return { patchedUint8, patchedTorrent };
+  const patchedNsisSection = targetPatch("node_modules/app-builder-lib/templates/nsis/installSection.nsh", (src) => {
+    let next = src;
+    next = next.replace("  SetDetailsPrint none", "  SetDetailsPrint both\n  DetailPrint \"Preparing ${PRODUCT_NAME} installation...\"");
+    if (!next.includes("Checking for previous installation...")) {
+      next = next.replace(
+        "!insertmacro uninstallOldVersion SHELL_CONTEXT",
+        "DetailPrint \"Checking for previous installation...\"\n!insertmacro uninstallOldVersion SHELL_CONTEXT"
+      );
+    }
+    if (!next.includes("Extracting ${PRODUCT_NAME} files to")) {
+      next = next.replace(
+        "!insertmacro installApplicationFiles",
+        "DetailPrint \"Extracting ${PRODUCT_NAME} files to $INSTDIR...\"\n!insertmacro installApplicationFiles\nDetailPrint \"Creating shortcuts and registry entries...\""
+      );
+    }
+    if (!next.includes("Registering file and magnet associations...")) {
+      next = next.replace(
+        "!ifmacrodef registerFileAssociations\n  !insertmacro registerFileAssociations",
+        "!ifmacrodef registerFileAssociations\n  DetailPrint \"Registering file and magnet associations...\"\n  !insertmacro registerFileAssociations"
+      );
+    }
+    return next;
+  });
+
+  const patchedNsis7z = targetPatch("node_modules/app-builder-lib/templates/nsis/include/extractAppPackage.nsh", (src) => {
+    const target = 'Nsis7z::Extract "${FILE}"';
+    const replacement = 'Nsis7z::ExtractWithDetails "${FILE}" "Extracting files... %s"';
+    return src.includes(target) ? src.replaceAll(target, replacement) : src;
+  });
+
+  return { patchedUint8, patchedTorrent, patchedNsisSection, patchedNsis7z };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const res = applyDependencyPatches(ROOT);
   if (res.patchedUint8) console.log("[postinstall] patched node_modules/uint8-util/dist/src/node.js");
   if (res.patchedTorrent) console.log("[postinstall] patched node_modules/webtorrent/lib/torrent.js");
+  if (res.patchedNsisSection) console.log("[postinstall] patched node_modules/app-builder-lib/templates/nsis/installSection.nsh");
+  if (res.patchedNsis7z) console.log("[postinstall] patched node_modules/app-builder-lib/templates/nsis/include/extractAppPackage.nsh");
 }
