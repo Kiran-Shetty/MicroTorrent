@@ -18,7 +18,7 @@ const PKG_INFO = (() => {
     return {};
   }
 })();
-const APP_VERSION = PKG_INFO.version || "1.1.3";
+const APP_VERSION = PKG_INFO.version || "1.1.4";
 const APP_REPO = PKG_INFO.homepage || "Kiran-Shetty/MicroTorrent";
 const upload = multer({
   storage: multer.memoryStorage(),

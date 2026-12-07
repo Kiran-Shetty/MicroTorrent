@@ -138,7 +138,7 @@ const pkgMeta = (() => {
 })();
 
 const updateManager = new UpdateManager({
-  currentVersion: pkgMeta.version || "1.1.3",
+  currentVersion: pkgMeta.version || "1.1.4",
   repoSlug: pkgMeta.homepage || "Kiran-Shetty/MicroTorrent",
   logger: appLogger,
   onBeforeInstall: async () => {

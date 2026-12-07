@@ -62,26 +62,31 @@ export function validateMagnetURI(uri) {
 }
 
 /**
- * Returns true if targetPath resolves directly to a filesystem root or protected OS system directory.
+ * Returns true if targetPath resolves directly to the OS drive/filesystem root or a protected OS system directory.
  */
 export function isUnsafeSystemPath(targetPath) {
   if (!targetPath || typeof targetPath !== "string") return false;
   const resolved = path.resolve(targetPath);
   const parsed = path.parse(resolved);
-  if (resolved === parsed.root) return true;
 
   if (process.platform === "win32") {
     const lower = resolved.toLowerCase().replace(/[/\\]+$/, "");
     const winRoot = (process.env.SystemRoot || "C:\\Windows").toLowerCase().replace(/[/\\]+$/, "");
+    const sysDrive = (process.env.SystemDrive || path.parse(winRoot).root || "C:\\").toLowerCase().replace(/[/\\]+$/, "");
+    if (lower === sysDrive) return true;
+
+    const sysDriveWithSep = `${sysDrive}\\`;
     const sysDirs = [
       winRoot,
-      path.join(parsed.root, "windows").toLowerCase(),
-      path.join(parsed.root, "program files").toLowerCase(),
-      path.join(parsed.root, "program files (x86)").toLowerCase(),
-      path.join(parsed.root, "programdata").toLowerCase()
+      path.join(sysDriveWithSep, "windows").toLowerCase(),
+      path.join(sysDriveWithSep, "program files").toLowerCase(),
+      path.join(sysDriveWithSep, "program files (x86)").toLowerCase(),
+      path.join(sysDriveWithSep, "programdata").toLowerCase()
     ];
     return sysDirs.some((dir) => lower === dir || lower.startsWith(`${dir}\\`));
   }
+
+  if (resolved === parsed.root) return true;
 
   const normalized = resolved.replace(/\/+$/, "");
   const unixDirs = ["/bin", "/sbin", "/usr", "/etc", "/boot", "/dev", "/proc", "/sys", "/System", "/Library"];

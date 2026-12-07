@@ -731,7 +731,8 @@ export class TorrentManager {
     if (!dirStr || typeof dirStr !== "string") return "";
     const trimmed = dirStr.trim();
     if (!trimmed) return "";
-    return path.isAbsolute(trimmed) ? path.normalize(trimmed) : path.resolve(APP_ROOT, trimmed);
+    const normalizedInput = process.platform === "win32" && /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
+    return path.isAbsolute(normalizedInput) ? path.normalize(normalizedInput) : path.resolve(APP_ROOT, normalizedInput);
   }
 
   _normalizeScheduler(input) {
