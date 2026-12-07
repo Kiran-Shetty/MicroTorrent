@@ -617,6 +617,11 @@ function setupWebSocket() {
         setDevLogsState(data, data.logs || []);
         if (data.updateState) applyUpdateState(data.updateState);
         if (data.limits) applyGlobalLimitsState(data.limits);
+        if (Number(data.pendingPromptCount) > 0) {
+          claimPendingTorrentPrompts();
+        }
+      } else if (data.type === "pending-prompts") {
+        claimPendingTorrentPrompts();
       } else if (data.type === "update") {
         torrents = data.torrents;
         if (data.limits) {
@@ -708,25 +713,32 @@ async function fetchNetwork() {
   }
 }
 
+let initialSettingsReady = null;
+let isClaimingPendingPrompts = false;
+
 async function fetchInitialSettings() {
-  try {
-    const res = await fetch("/api/settings");
-    if (res.ok) {
-      const data = await res.json();
-      serverSettings = data;
-      if (data.ui) applyUiPrefs(data.ui);
-      applyGlobalLimitsState({
-        maxDownloadSpeed: data.maxDownloadSpeed ?? -1,
-        maxUploadSpeed: data.maxUploadSpeed ?? -1,
-        activeDownloadLimit: data.schedulerActive ? (data.scheduler?.altDownloadSpeed ?? -1) : (data.maxDownloadSpeed ?? -1),
-        activeUploadLimit: data.schedulerActive ? (data.scheduler?.altUploadSpeed ?? -1) : (data.maxUploadSpeed ?? -1),
-        schedulerActive: Boolean(data.schedulerActive)
-      });
-      updateSchedulerIndicator(Boolean(data.schedulerActive));
-      updateOnCompleteIndicator(data.onCompleteAction || "none");
-      renderTableHeader();
-    }
-  } catch {}
+  const run = (async () => {
+    try {
+      const res = await fetch("/api/settings");
+      if (res.ok) {
+        const data = await res.json();
+        serverSettings = data;
+        if (data.ui) applyUiPrefs(data.ui);
+        applyGlobalLimitsState({
+          maxDownloadSpeed: data.maxDownloadSpeed ?? -1,
+          maxUploadSpeed: data.maxUploadSpeed ?? -1,
+          activeDownloadLimit: data.schedulerActive ? (data.scheduler?.altDownloadSpeed ?? -1) : (data.maxDownloadSpeed ?? -1),
+          activeUploadLimit: data.schedulerActive ? (data.scheduler?.altUploadSpeed ?? -1) : (data.maxUploadSpeed ?? -1),
+          schedulerActive: Boolean(data.schedulerActive)
+        });
+        updateSchedulerIndicator(Boolean(data.schedulerActive));
+        updateOnCompleteIndicator(data.onCompleteAction || "none");
+        renderTableHeader();
+      }
+    } catch {}
+  })();
+  initialSettingsReady = run;
+  return run;
 }
 
 // Fetch Initial List
@@ -2612,6 +2624,63 @@ async function openAddOptionsQueue(items) {
   await openAddOptionsDialog(items[0], { keepQueue: true });
 }
 
+function decodeExternalPromptItem(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.type === "magnet" && typeof raw.magnetURI === "string" && raw.magnetURI.trim()) {
+    return { type: "magnet", magnetURI: raw.magnetURI.trim() };
+  }
+  if (raw.type === "file" && typeof raw.fileDataBase64 === "string" && raw.fileDataBase64) {
+    try {
+      const binStr = atob(raw.fileDataBase64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i += 1) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      const file = new File([bytes], raw.fileName || "external.torrent", {
+        type: "application/x-bittorrent"
+      });
+      return { type: "file", file };
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function enqueueOrOpenAddOptions(items) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  if (modalAddOptions?.classList.contains("active") && pendingAddSource) {
+    pendingAddQueue.push(...items);
+    pendingAddTotal = Math.max(pendingAddTotal, 1) + items.length;
+    updateAddOptionsQueueHeader();
+    flashStatus(`${items.length} torrent(s) queued for confirmation`);
+    return;
+  }
+  await openAddOptionsQueue(items);
+}
+
+async function claimPendingTorrentPrompts() {
+  if (isClaimingPendingPrompts) return;
+  isClaimingPendingPrompts = true;
+  try {
+    if (initialSettingsReady) {
+      await initialSettingsReady;
+    }
+    const res = await fetch("/api/torrents/pending-prompts/claim", { method: "POST" });
+    if (!res.ok) return;
+    const data = await res.json().catch(() => ({}));
+    const rawList = Array.isArray(data.prompts) ? data.prompts : [];
+    const items = rawList.map(decodeExternalPromptItem).filter(Boolean);
+    if (items.length > 0) {
+      await enqueueOrOpenAddOptions(items);
+    }
+  } catch (e) {
+    console.error("Failed to claim external torrent prompts", e);
+  } finally {
+    isClaimingPendingPrompts = false;
+  }
+}
+
 async function openAddOptionsDialog({ type, magnetURI, file }, { keepQueue = false } = {}) {
   abortAddOptionsInspect();
   if (!keepQueue) {
@@ -4104,7 +4173,9 @@ if (systemThemeMedia) {
 // Init
 initPanelResizers();
 applyUiPrefs(uiPrefs);
-fetchInitialSettings();
+fetchInitialSettings().then(() => {
+  claimPendingTorrentPrompts();
+});
 fetchInitialUpdateStatus();
 fetchInitialLogs();
 fetchTorrents();

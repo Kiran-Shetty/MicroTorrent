@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import multer from "multer";
 import { WebSocketServer } from "ws";
 import { browseForFolder as defaultBrowseForFolder } from "./platformHelpers.js";
+import { validateMagnetURI } from "./security.js";
 import { UpdateManager } from "./updater.js";
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -17,7 +18,7 @@ const PKG_INFO = (() => {
     return {};
   }
 })();
-const APP_VERSION = PKG_INFO.version || "1.1.2";
+const APP_VERSION = PKG_INFO.version || "1.1.3";
 const APP_REPO = PKG_INFO.homepage || "Kiran-Shetty/MicroTorrent";
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -91,6 +92,84 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
     } catch {
       return false;
     }
+  };
+
+  const pendingIncomingPrompts = [];
+  let nextPromptId = 1;
+
+  const broadcastPendingPrompts = () => {
+    if (pendingIncomingPrompts.length === 0 || wss.clients.size === 0) return;
+    const msg = JSON.stringify({
+      type: "pending-prompts",
+      count: pendingIncomingPrompts.length
+    });
+    for (const client of wss.clients) {
+      if (client.readyState === 1) {
+        client.send(msg);
+      }
+    }
+  };
+
+  const enqueuePromptRecord = (record) => {
+    pendingIncomingPrompts.push(record);
+    if (pendingIncomingPrompts.length > 50) {
+      pendingIncomingPrompts.shift();
+    }
+    broadcastPendingPrompts();
+    return record.id;
+  };
+
+  const queueExternalTorrentPrompt = (source, extra = {}) => {
+    if (!source) return false;
+
+    if (Buffer.isBuffer(source)) {
+      if (source.length === 0 || source.length > 20 * 1024 * 1024) return false;
+      const fileName = typeof extra.fileName === "string" && extra.fileName.trim()
+        ? path.basename(extra.fileName.trim())
+        : "external.torrent";
+      enqueuePromptRecord({
+        id: nextPromptId++,
+        type: "file",
+        fileName,
+        fileSize: source.length,
+        fileDataBase64: source.toString("base64")
+      });
+      return true;
+    }
+
+    if (typeof source !== "string") return false;
+    const trimmed = source.trim();
+    if (!trimmed) return false;
+
+    if (validateMagnetURI(trimmed)) {
+      const magnetURI = /^magnet:/i.test(trimmed) ? trimmed : `magnet:?xt=urn:btih:${trimmed}`;
+      enqueuePromptRecord({
+        id: nextPromptId++,
+        type: "magnet",
+        magnetURI
+      });
+      return true;
+    }
+
+    if (trimmed.toLowerCase().endsWith(".torrent") && fs.existsSync(trimmed)) {
+      try {
+        const stat = fs.statSync(trimmed);
+        if (!stat.isFile() || stat.size <= 0 || stat.size > 20 * 1024 * 1024) return false;
+        const buffer = fs.readFileSync(trimmed);
+        enqueuePromptRecord({
+          id: nextPromptId++,
+          type: "file",
+          fileName: path.basename(trimmed),
+          fileSize: buffer.length,
+          fileDataBase64: buffer.toString("base64")
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }
+
+    return false;
   };
 
   const wss = new WebSocketServer({
@@ -186,6 +265,35 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
     } catch (e) {
       res.status(500).json({ error: e.message });
     }
+  });
+
+  app.post("/api/torrents/prompt", upload.single("torrentFile"), (req, res) => {
+    try {
+      let queued = false;
+      if (req.file && req.file.buffer) {
+        queued = queueExternalTorrentPrompt(req.file.buffer, {
+          fileName: req.file.originalname || "external.torrent"
+        });
+      } else if (req.body?.magnetURI) {
+        queued = queueExternalTorrentPrompt(String(req.body.magnetURI));
+      } else {
+        return res.status(400).json({ ok: false, error: "Missing magnetURI or torrentFile" });
+      }
+      if (!queued) {
+        return res.status(400).json({ ok: false, error: "Invalid torrent prompt source" });
+      }
+      if (typeof onOpenWindowRequest === "function") {
+        onOpenWindowRequest();
+      }
+      res.json({ ok: true, pendingCount: pendingIncomingPrompts.length });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.post("/api/torrents/pending-prompts/claim", (req, res) => {
+    const prompts = pendingIncomingPrompts.splice(0, pendingIncomingPrompts.length);
+    res.json({ prompts });
   });
 
   app.post("/api/torrents/inspect", upload.single("torrentFile"), async (req, res) => {
@@ -644,7 +752,8 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
         ...getLogStatePayload(),
         logs: entries,
         updateState: updateManager.getState(),
-        limits: torrentManager.getEffectiveLimits()
+        limits: torrentManager.getEffectiveLimits(),
+        pendingPromptCount: pendingIncomingPrompts.length
       }));
     }
   });
@@ -708,5 +817,5 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
     return res.status(err.status || 500).json({ error: err.message || "Internal server error." });
   });
 
-  return { app, server, wss, port };
+  return { app, server, wss, port, queueExternalTorrentPrompt };
 }

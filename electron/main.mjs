@@ -45,6 +45,7 @@ let trayUpdateTimer = null;
 let lastTrayTooltip = "";
 let server = null;
 let torrentManager = null;
+let queueIncomingPrompt = null;
 let updateManager = null;
 let appLogger = null;
 let serverUrl = "";
@@ -92,10 +93,8 @@ function showAndFocusWindow() {
 
 function handleIncomingSource(source) {
   if (!source) return;
-  if (torrentManager) {
-    torrentManager.addTorrent(source).catch((err) => {
-      appLogger?.error("Incoming Torrent Error", err.message, { alwaysConsole: true });
-    });
+  if (typeof queueIncomingPrompt === "function") {
+    queueIncomingPrompt(source);
     showAndFocusWindow();
   } else {
     pendingInitialSources.push(source);
@@ -397,6 +396,7 @@ if (gotSingleLock) {
 
     const created = createServer(torrentManager, PREFERRED_PORT, showAndFocusWindow, appLogger, platformHooks);
     server = created.server;
+    queueIncomingPrompt = created.queueExternalTorrentPrompt;
 
     const boundPort = await listenWithFallback(server, PREFERRED_PORT);
     serverUrl = `http://127.0.0.1:${boundPort}`;
@@ -423,9 +423,7 @@ if (gotSingleLock) {
 
     while (pendingInitialSources.length > 0) {
       const src = pendingInitialSources.shift();
-      torrentManager.addTorrent(src).catch((err) => {
-        appLogger?.error("Initial Torrent Error", err.message, { alwaysConsole: true });
-      });
+      queueIncomingPrompt?.(src);
     }
 
     app.on("activate", () => {

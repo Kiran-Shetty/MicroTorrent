@@ -32,13 +32,13 @@ async function forwardToRunningInstance(inputArg) {
   const baseUrl = `http://127.0.0.1:${PORT}`;
   try {
     if (inputArg.startsWith("magnet:")) {
-      const res = await fetch(`${baseUrl}/api/torrents/magnet`, {
+      const res = await fetch(`${baseUrl}/api/torrents/prompt`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ magnetURI: inputArg })
       });
       if (res.ok) {
-        process.stdout.write("✓ Magnet link forwarded to running MicroTorrent instance.\n");
+        process.stdout.write("✓ Magnet link sent to running MicroTorrent instance for confirmation.\n");
       } else {
         console.error("Failed to forward magnet link:", await res.text());
       }
@@ -46,12 +46,12 @@ async function forwardToRunningInstance(inputArg) {
       const fileBuffer = fs.readFileSync(inputArg);
       const formData = new FormData();
       formData.append("torrentFile", new Blob([fileBuffer]), path.basename(inputArg));
-      const res = await fetch(`${baseUrl}/api/torrents/upload`, {
+      const res = await fetch(`${baseUrl}/api/torrents/prompt`, {
         method: "POST",
         body: formData
       });
       if (res.ok) {
-        process.stdout.write("✓ Torrent file forwarded to running MicroTorrent instance.\n");
+        process.stdout.write("✓ Torrent file sent to running MicroTorrent instance for confirmation.\n");
       } else {
         console.error("Failed to forward torrent file:", await res.text());
       }
@@ -138,7 +138,7 @@ const pkgMeta = (() => {
 })();
 
 const updateManager = new UpdateManager({
-  currentVersion: pkgMeta.version || "1.1.2",
+  currentVersion: pkgMeta.version || "1.1.3",
   repoSlug: pkgMeta.homepage || "Kiran-Shetty/MicroTorrent",
   logger: appLogger,
   onBeforeInstall: async () => {
@@ -148,7 +148,7 @@ const updateManager = new UpdateManager({
   onTriggerQuit: () => cleanup()
 });
 
-const { server } = createServer(torrentManager, PORT, launchDesktopWindow, appLogger, { updateManager });
+const { server, queueExternalTorrentPrompt } = createServer(torrentManager, PORT, launchDesktopWindow, appLogger, { updateManager });
 if (torrentManager.settings.autoCheckUpdates !== false) {
   setTimeout(() => {
     updateManager.checkForUpdates({ silent: true }).catch(() => {});
@@ -273,12 +273,10 @@ server.listen(PORT, "127.0.0.1", () => {
 
   setupSystemTray();
 
-  // If a magnet or file was passed as initial argument
+  // If a magnet or file was passed as initial argument, queue confirmation dialog
   const initialTorrent = args.find((a) => a.startsWith("magnet:") || a.toLowerCase().endsWith(".torrent"));
   if (initialTorrent) {
-    torrentManager.addTorrent(initialTorrent).catch((err) => {
-      appLogger.error("Initial Torrent Error", err.message, { alwaysConsole: true });
-    });
+    queueExternalTorrentPrompt(initialTorrent);
   }
 
   const noLaunch = args.includes("--no-launch");
