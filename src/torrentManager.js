@@ -26,6 +26,35 @@ const POPCOUNT_LUT = Uint8Array.from({ length: 256 }, (_, n) => {
   for (let x = n; x; x &= x - 1) c += 1;
   return c;
 });
+const PREVIEW_CACHE_TTL_MS = 30 * 60 * 1000;
+const PREVIEW_CACHE_MAX_ENTRIES = 32;
+const TORRENT_PRIORITY_RANK = { high: 3, normal: 2, low: 1 };
+const FILE_PRIORITY_RANK = { high: 3, normal: 2, low: 1, skip: 0 };
+
+class NullPreviewStore {
+  constructor(chunkLength, opts = {}) {
+    this.chunkLength = chunkLength;
+    this.length = opts.length || 0;
+  }
+
+  put(index, buf, opts, cb) {
+    if (typeof opts === "function") cb = opts;
+    if (typeof cb === "function") cb(null);
+  }
+
+  get(index, opts, cb) {
+    if (typeof opts === "function") cb = opts;
+    if (typeof cb === "function") cb(new Error("Preview store does not read piece data"));
+  }
+
+  close(cb) {
+    if (typeof cb === "function") cb(null);
+  }
+
+  destroy(cb) {
+    if (typeof cb === "function") cb(null);
+  }
+}
 
 export class TorrentManager {
   constructor(options = {}) {
@@ -48,7 +77,9 @@ export class TorrentManager {
     this.stoppedTorrents = new Set();
     this.queuedTorrents = new Set();
     this.sequentialTorrents = new Set();
-    this.filePriorities = new Map(); // infoHash -> Map<fileIndex, "high" | "skip">
+    this.torrentPriorities = new Map(); // infoHash -> "high" | "normal" | "low"
+    this.torrentLimits = new Map(); // infoHash -> { downKbps, upKbps }
+    this.filePriorities = new Map(); // infoHash -> Map<fileIndex, "high" | "low" | "skip">
     this.torrentTags = new Map(); // infoHash -> string
     this.torrentPaths = new Map(); // infoHash -> string
     this.torrentCustomPaths = new Set(); // infoHash set when user chose explicit custom folder
@@ -57,6 +88,9 @@ export class TorrentManager {
     this._knownCompleted = new Set();
     this._watchedProcessed = new Set();
     this._movingTorrents = new Set();
+    this._previewInfoHashes = new Set();
+    this._activePreviews = new Map(); // infoHash -> { cancel: () => Promise<void> }
+    this._previewMetadataCache = new Map(); // infoHash -> { buffer, infoHash, name, size, hasFileList, files, cachedAt }
     this._schedulerActive = false;
 
     this.logger = options.logger instanceof AppLogger ? options.logger : new AppLogger({ enabled: false });
@@ -140,11 +174,18 @@ export class TorrentManager {
       getClientPort: () => this.client?.torrentPort || 0,
       getActiveHashes: () =>
         (this.client?.torrents || [])
-          .filter((t) => t.infoHash && !t.private && !t.destroyed && !t.paused && !this.pausedTorrents.has(t.infoHash) && !this.stoppedTorrents.has(t.infoHash))
+          .filter((t) => {
+            const hash = t.infoHash?.toLowerCase();
+            if (!hash || t.private || t.destroyed) return false;
+            if (this._previewInfoHashes.has(hash)) return true;
+            return !t.paused && !this.pausedTorrents.has(t.infoHash) && !this.stoppedTorrents.has(t.infoHash);
+          })
           .map((t) => t.infoHash.toLowerCase()),
       onPeerDiscovered: (hash, peerAddr) => {
         const match = (this.client?.torrents || []).find((t) => t.infoHash?.toLowerCase() === hash);
-        if (!match || match.private || match.destroyed || match.paused || this.pausedTorrents.has(match.infoHash) || this.stoppedTorrents.has(match.infoHash)) {
+        if (!match || match.private || match.destroyed) return;
+        const isPreview = this._previewInfoHashes.has(hash);
+        if (!isPreview && (match.paused || this.pausedTorrents.has(match.infoHash) || this.stoppedTorrents.has(match.infoHash))) {
           return;
         }
         try {
@@ -202,7 +243,8 @@ export class TorrentManager {
     const manager = this;
     const isInactive = () =>
       Boolean(
-        torrent.paused ||
+        manager._isPreviewTorrent(torrent) ||
+          torrent.paused ||
           manager.pausedTorrents.has(torrent.infoHash) ||
           manager.stoppedTorrents.has(torrent.infoHash)
       );
@@ -230,6 +272,28 @@ export class TorrentManager {
             } catch {}
           }
           return;
+        }
+        const limits = manager.getTorrentLimits(torrent.infoHash);
+        if (limits.uploadLimit > 0) {
+          const delayMs = manager._reserveTorrentUploadDelay(torrent, limits.uploadLimit, length);
+          if (delayMs < 0) {
+            if (this.hasFast && typeof this.reject === "function") {
+              try {
+                this.reject(index, offset, length);
+              } catch {}
+            }
+            return;
+          }
+          if (delayMs > 4) {
+            const wireCtx = this;
+            const t = setTimeout(() => {
+              if (!wireCtx.destroyed && !torrent.destroyed && !isInactive()) {
+                origOnRequest.call(wireCtx, index, offset, length, ...rest);
+              }
+            }, Math.ceil(delayMs));
+            t.unref?.();
+            return;
+          }
         }
         return origOnRequest.call(this, index, offset, length, ...rest);
       };
@@ -351,7 +415,8 @@ export class TorrentManager {
     const manager = this;
     const isInactive = () =>
       Boolean(
-        torrent.paused ||
+        manager._isPreviewTorrent(torrent) ||
+          torrent.paused ||
           manager.pausedTorrents.has(torrent.infoHash) ||
           manager.stoppedTorrents.has(torrent.infoHash)
       );
@@ -443,6 +508,28 @@ export class TorrentManager {
       };
     }
 
+    const origRequest = torrent._request;
+    if (typeof origRequest === "function") {
+      torrent._request = function (wire, index, hotswap, ...rest) {
+        const cap = manager._getRequestCapForTorrent(this);
+        if (Number.isFinite(cap) && (wire?.requests?.length || 0) >= cap) {
+          return false;
+        }
+        const limits = manager.getTorrentLimits(this.infoHash);
+        if (limits.downloadLimit > 0 && !manager._consumeTorrentDownloadTokens(this, limits.downloadLimit)) {
+          return false;
+        }
+        return origRequest.call(this, wire, index, hotswap, ...rest);
+      };
+    }
+
+    torrent.once("close", () => {
+      if (torrent._dlBucket?.timer) {
+        clearTimeout(torrent._dlBucket.timer);
+        torrent._dlBucket.timer = null;
+      }
+    });
+
     torrent.on("wire", (wire) => {
       manager._guardWire(torrent, wire);
       if (manager.logger.shouldLog("DEBUG")) {
@@ -472,6 +559,78 @@ export class TorrentManager {
         return origVerifyPiece.call(this, index, (err, isValid) => {
           torrent._verifyChecked = (torrent._verifyChecked || 0) + 1;
           cb(err, isValid);
+        });
+      };
+    }
+
+    const origVerifyPieces = torrent._verifyPieces;
+    if (typeof origVerifyPieces === "function") {
+      torrent._verifyPieces = function (cb) {
+        const info = manager._computeVerifiablePieceMask(this);
+        this._activeVerifyInfo = info;
+        if (this._hasStartupBitfield && this.bitfield && info.mask) {
+          for (let p = 0; p < info.totalPieces; p += 1) {
+            if (!info.mask[p] && this.bitfield.get(p)) {
+              this._markUnverified(p);
+            }
+          }
+          if (info.candidateCount === 0) {
+            this._hasStartupBitfield = false;
+          }
+        }
+        if (info.totalPieces > 0 && info.candidateCount < info.totalPieces) {
+          manager.logger.debug(
+            "Verify",
+            `"${this.name || this.infoHash}": checking ${info.candidateCount} / ${info.totalPieces} pieces on disk (skipping ${info.totalPieces - info.candidateCount} un-downloaded)`
+          );
+        }
+        return origVerifyPieces.call(this, (err) => {
+          this._activeVerifyInfo = null;
+          cb(err);
+        });
+      };
+    }
+
+    const origVerifyPiecesUsingHash = torrent._verifyPiecesUsingHash;
+    if (typeof origVerifyPiecesUsingHash === "function") {
+      torrent._verifyPiecesUsingHash = function (pieces, cb) {
+        const info = this._activeVerifyInfo || manager._computeVerifiablePieceMask(this);
+        if (!info || !info.mask || info.totalPieces === 0) {
+          return origVerifyPiecesUsingHash.call(this, pieces, cb);
+        }
+        const filtered = [];
+        for (let i = 0; i < pieces.length; i += 1) {
+          const target = Number.isInteger(pieces[i]) ? pieces[i] : i;
+          if (target >= 0 && target < info.mask.length && !info.mask[target]) {
+            if (this.bitfield?.get(target)) {
+              this._markUnverified(target);
+            }
+            this._verifyChecked = (this._verifyChecked || 0) + 1;
+          } else {
+            filtered.push(target);
+          }
+        }
+        if (filtered.length === 0) {
+          return queueMicrotask(() => cb?.(null));
+        }
+        return origVerifyPiecesUsingHash.call(this, filtered, cb);
+      };
+    }
+
+    const origRescanFiles = torrent.rescanFiles;
+    if (typeof origRescanFiles === "function") {
+      torrent.rescanFiles = function (cb) {
+        const info = manager._computeVerifiablePieceMask(this);
+        this._activeVerifyInfo = info;
+        if (info.totalPieces > 0 && info.candidateCount < info.totalPieces) {
+          manager.logger.debug(
+            "Recheck",
+            `"${this.name || this.infoHash}": verifying ${info.candidateCount} / ${info.totalPieces} pieces present on disk`
+          );
+        }
+        return origRescanFiles.call(this, (err) => {
+          this._activeVerifyInfo = null;
+          cb?.(err);
         });
       };
     }
@@ -543,15 +702,26 @@ export class TorrentManager {
     }
   }
 
+  _isPreviewTorrent(torrent) {
+    if (!torrent) return false;
+    if (torrent._isMetadataPreview) return true;
+    const hash = torrent.infoHash?.toLowerCase();
+    return Boolean(hash && this._previewInfoHashes?.has(hash));
+  }
+
   async findTorrent(infoHashOrId) {
     if (!infoHashOrId) return null;
     if (typeof infoHashOrId === "string") {
       const normalized = infoHashOrId.trim().toLowerCase();
-      const direct = this.client.torrents.find((t) => t.infoHash === normalized);
+      const direct = this.client.torrents.find(
+        (t) => t.infoHash === normalized && !this._isPreviewTorrent(t)
+      );
       if (direct) return direct;
     }
     try {
-      return await this.client.get(infoHashOrId);
+      const found = await this.client.get(infoHashOrId);
+      if (found && !this._isPreviewTorrent(found)) return found;
+      return null;
     } catch {
       return null;
     }
@@ -892,10 +1062,10 @@ export class TorrentManager {
     }
 
     if (typeof maxDownloadSpeed === "number" && Number.isFinite(maxDownloadSpeed)) {
-      this.settings.maxDownloadSpeed = maxDownloadSpeed;
+      this.settings.maxDownloadSpeed = this._normalizeLimitKbps(maxDownloadSpeed);
     }
     if (typeof maxUploadSpeed === "number" && Number.isFinite(maxUploadSpeed)) {
-      this.settings.maxUploadSpeed = maxUploadSpeed;
+      this.settings.maxUploadSpeed = this._normalizeLimitKbps(maxUploadSpeed);
     }
     if (typeof maxConns === "number" && Number.isFinite(maxConns)) {
       this.settings.maxConns = Math.max(10, Math.min(500, Math.round(maxConns)));
@@ -1044,7 +1214,291 @@ export class TorrentManager {
     return target;
   }
 
-  async inspectTorrentSource(source) {
+  _extractPreviewInfo(src, { partialPreview = false, timedOut = false, alreadyAdded = false } = {}) {
+    const files = Array.isArray(src?.files)
+      ? src.files.map((f, index) => ({
+          index,
+          name: f.name || path.basename(f.path || `file-${index}`),
+          path: f.path || f.name || `file-${index}`,
+          length: f.length || 0
+        }))
+      : [];
+
+    return {
+      infoHash: src?.infoHash || "",
+      name: src?.name || "Magnet Torrent",
+      size: src?.length || src?.size || files.reduce((sum, f) => sum + (f.length || 0), 0),
+      hasFileList: files.length > 0,
+      files,
+      ...(partialPreview ? { partialPreview: true } : {}),
+      ...(timedOut ? { timedOut: true } : {}),
+      ...(alreadyAdded ? { alreadyAdded: true } : {})
+    };
+  }
+
+  _prunePreviewCache(now = Date.now()) {
+    for (const [key, entry] of this._previewMetadataCache.entries()) {
+      if (!entry || now - entry.cachedAt > PREVIEW_CACHE_TTL_MS) {
+        this._previewMetadataCache.delete(key);
+      }
+    }
+    while (this._previewMetadataCache.size > PREVIEW_CACHE_MAX_ENTRIES) {
+      const oldestKey = this._previewMetadataCache.keys().next().value;
+      if (!oldestKey) break;
+      this._previewMetadataCache.delete(oldestKey);
+    }
+  }
+
+  _cachePreviewMetadata(infoHash, torrent) {
+    const hash = String(infoHash || "").toLowerCase();
+    if (!hash || !torrent) return;
+    const now = Date.now();
+    this._prunePreviewCache(now);
+    const extracted = this._extractPreviewInfo(torrent);
+    const buffer = torrent.torrentFile ? Buffer.from(torrent.torrentFile) : null;
+    this._previewMetadataCache.set(hash, {
+      ...extracted,
+      length: extracted.size,
+      buffer,
+      cachedAt: now
+    });
+  }
+
+  _getCachedPreview(infoHash) {
+    const hash = String(infoHash || "").toLowerCase();
+    if (!hash) return null;
+    const entry = this._previewMetadataCache.get(hash);
+    if (!entry) return null;
+    if (Date.now() - entry.cachedAt > PREVIEW_CACHE_TTL_MS) {
+      this._previewMetadataCache.delete(hash);
+      return null;
+    }
+    return entry;
+  }
+
+  async _cancelActivePreview(infoHash) {
+    const hash = String(infoHash || "").toLowerCase();
+    const active = this._activePreviews.get(hash);
+    if (!active) return;
+    await active.cancel();
+  }
+
+  async _waitForExistingTorrentPreview(existing, fallbackParsed, { timeoutMs = 15000, signal } = {}) {
+    if (existing.files?.length > 0 || existing.metadata) {
+      return this._extractPreviewInfo(existing, { alreadyAdded: true });
+    }
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        const abortErr = new Error("Preview aborted");
+        abortErr.name = "AbortError";
+        reject(abortErr);
+        return;
+      }
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        existing.removeListener("metadata", onMetadata);
+        existing.removeListener("close", onClosed);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onMetadata = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(this._extractPreviewInfo(existing, { alreadyAdded: true }));
+      };
+      const onClosed = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(this._extractPreviewInfo(fallbackParsed, { partialPreview: true, timedOut: true }));
+      };
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const abortErr = new Error("Preview aborted");
+        abortErr.name = "AbortError";
+        reject(abortErr);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(this._extractPreviewInfo(fallbackParsed, { partialPreview: true, timedOut: true }));
+      }, timeoutMs);
+      timer.unref?.();
+
+      existing.once("metadata", onMetadata);
+      existing.once("close", onClosed);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  async _fetchMagnetPreview(magnetURI, parsed, { timeoutMs = 15000, signal } = {}) {
+    const hash = String(parsed?.infoHash || "").toLowerCase();
+    if (!hash || !this.client || this.client.destroyed) {
+      return this._extractPreviewInfo(parsed, { partialPreview: true });
+    }
+
+    if (this._activePreviews.has(hash)) {
+      await this._cancelActivePreview(hash);
+    }
+
+    if (signal?.aborted) {
+      const abortErr = new Error("Preview aborted");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    const existing = await this.findTorrent(hash);
+    if (existing && !existing.destroyed) {
+      return this._waitForExistingTorrentPreview(existing, parsed, { timeoutMs, signal });
+    }
+
+    const cached = this._getCachedPreview(hash);
+    if (cached && cached.hasFileList) {
+      return this._extractPreviewInfo(cached);
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let previewTorrent = null;
+      let timer = null;
+      let destroyPromise = null;
+
+      const destroyPreview = () => {
+        if (destroyPromise) return destroyPromise;
+        destroyPromise = new Promise((resDestroy) => {
+          const finalize = () => {
+            this._previewInfoHashes.delete(hash);
+            if (this._activePreviews.get(hash)?.cancel === cancel) {
+              this._activePreviews.delete(hash);
+            }
+            resDestroy();
+          };
+
+          if (!previewTorrent || previewTorrent.destroyed) {
+            finalize();
+            return;
+          }
+
+          let done = false;
+          const finishDestroy = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(guard);
+            finalize();
+          };
+          const guard = setTimeout(finishDestroy, 150);
+          guard.unref?.();
+          try {
+            previewTorrent.destroy({ destroyStore: true }, finishDestroy);
+          } catch {
+            finishDestroy();
+          }
+        });
+        return destroyPromise;
+      };
+
+      const finishResolve = (payload) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        destroyPreview().then(() => resolve(payload));
+      };
+
+      const finishReject = (err) => {
+        if (settled) return;
+        settled = true;
+        cleanupListeners();
+        destroyPreview().then(() => reject(err));
+      };
+
+      const cancel = async () => {
+        if (!settled) {
+          settled = true;
+          cleanupListeners();
+          await destroyPreview();
+          const abortErr = new Error("Preview aborted");
+          abortErr.name = "AbortError";
+          reject(abortErr);
+          return;
+        }
+        await destroyPreview();
+      };
+
+      const onMetadata = () => {
+        if (settled) return;
+        this._cachePreviewMetadata(hash, previewTorrent);
+        this.logger.debug(
+          "Preview",
+          `Fetched metadata for magnet "${previewTorrent.name || hash}" (${previewTorrent.files?.length || 0} files, 0 bytes downloaded)`
+        );
+        finishResolve(this._extractPreviewInfo(previewTorrent));
+      };
+
+      const onError = (err) => {
+        if (settled) return;
+        this.logger.debug("Preview", `Magnet metadata preview ended for ${hash}: ${err?.message || err}`);
+        finishResolve(this._extractPreviewInfo(parsed, { partialPreview: true, timedOut: true }));
+      };
+
+      const onAbort = () => {
+        const abortErr = new Error("Preview aborted");
+        abortErr.name = "AbortError";
+        finishReject(abortErr);
+      };
+
+      const cleanupListeners = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        if (previewTorrent) {
+          previewTorrent.removeListener("metadata", onMetadata);
+          previewTorrent.removeListener("error", onError);
+        }
+      };
+
+      this._activePreviews.set(hash, { cancel });
+      this._previewInfoHashes.add(hash);
+
+      try {
+        previewTorrent = this.client.add(magnetURI, {
+          store: NullPreviewStore,
+          storeCacheSlots: 0,
+          paused: false,
+          deselect: true,
+          destroyStoreOnDestroy: true,
+          skipVerify: true
+        });
+        previewTorrent._isMetadataPreview = true;
+      } catch (err) {
+        this._previewInfoHashes.delete(hash);
+        this._activePreviews.delete(hash);
+        reject(err);
+        return;
+      }
+
+      if (previewTorrent.metadata && previewTorrent.files?.length > 0) {
+        onMetadata();
+        return;
+      }
+
+      previewTorrent.once("metadata", onMetadata);
+      previewTorrent.once("error", onError);
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      const waitMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : 15000;
+      timer = setTimeout(() => {
+        if (settled) return;
+        this.logger.debug("Preview", `Magnet metadata preview timed out after ${waitMs}ms for ${hash}`);
+        finishResolve(this._extractPreviewInfo(parsed, { partialPreview: true, timedOut: true }));
+      }, waitMs);
+      timer.unref?.();
+    });
+  }
+
+  async inspectTorrentSource(source, options = {}) {
     let input = source;
     if (typeof source === "string") {
       const trimmed = source.trim();
@@ -1058,22 +1512,189 @@ export class TorrentManager {
     }
 
     const parsed = await parseTorrent(input);
-    const files = Array.isArray(parsed.files)
-      ? parsed.files.map((f, index) => ({
-          index,
-          name: f.name || path.basename(f.path || `file-${index}`),
-          path: f.path || f.name || `file-${index}`,
-          length: f.length || 0
-        }))
-      : [];
+    const info = this._extractPreviewInfo(parsed);
+    if (info.hasFileList || Buffer.isBuffer(input)) {
+      return info;
+    }
 
+    return this._fetchMagnetPreview(input, parsed, options);
+  }
+
+  _computeVerifiablePieceMask(torrent) {
+    const totalPieces = Array.isArray(torrent?._hashes)
+      ? torrent._hashes.length
+      : Array.isArray(torrent?.pieces)
+        ? torrent.pieces.length
+        : 0;
+    if (!torrent || totalPieces === 0 || !torrent.path || !Array.isArray(torrent.files) || torrent.files.length === 0) {
+      return { totalPieces, candidateCount: totalPieces, mask: null };
+    }
+
+    const pieceLength = Number(torrent.pieceLength || 0);
+    if (pieceLength <= 0) {
+      return { totalPieces, candidateCount: totalPieces, mask: null };
+    }
+
+    const mask = new Uint8Array(totalPieces);
+    let candidateCount = 0;
+
+    for (const f of torrent.files) {
+      if (!f || !f.path || f.length <= 0) continue;
+      const diskPath = torrent.addUID
+        ? path.join(torrent.path, `${torrent.name} - ${torrent.infoHash.slice(0, 8)}`, f.path)
+        : path.join(torrent.path, f.path);
+      let st = null;
+      try {
+        st = fs.statSync(diskPath, { throwIfNoEntry: false });
+      } catch {
+        st = null;
+      }
+      if (!st || !st.isFile() || st.size <= 0) continue;
+
+      const validBytes = Math.min(f.length, st.size);
+      const offset = Number(f.offset || 0);
+      const startP = Math.max(0, Number.isInteger(f._startPiece) ? f._startPiece : Math.floor(offset / pieceLength));
+      const endP = Math.min(totalPieces - 1, Math.floor((offset + validBytes - 1) / pieceLength));
+      for (let p = startP; p <= endP; p += 1) {
+        if (!mask[p]) {
+          mask[p] = 1;
+          candidateCount += 1;
+        }
+      }
+    }
+
+    return { totalPieces, candidateCount, mask };
+  }
+
+  _normalizeLimitKbps(value) {
+    if (value === null || value === undefined || value === "") return -1;
+    const num = Number(value);
+    if (!Number.isFinite(num) || num <= 0) return -1;
+    return Math.max(1, Math.min(1000000, Math.round(num)));
+  }
+
+  getEffectiveLimits() {
+    const eff = this._computeEffectiveSpeedLimits();
     return {
-      infoHash: parsed.infoHash,
-      name: parsed.name || "Magnet Torrent",
-      size: parsed.length || files.reduce((sum, f) => sum + (f.length || 0), 0),
-      hasFileList: files.length > 0,
-      files
+      maxDownloadSpeed: this.settings.maxDownloadSpeed ?? -1,
+      maxUploadSpeed: this.settings.maxUploadSpeed ?? -1,
+      activeDownloadLimit: eff.downKbps > 0 ? eff.downKbps : -1,
+      activeUploadLimit: eff.upKbps > 0 ? eff.upKbps : -1,
+      schedulerActive: Boolean(eff.altActive)
     };
+  }
+
+  getTorrentLimits(infoHash) {
+    const hash = String(infoHash || "").toLowerCase();
+    const entry = this.torrentLimits.get(hash);
+    return {
+      downloadLimit: entry?.downKbps > 0 ? entry.downKbps : -1,
+      uploadLimit: entry?.upKbps > 0 ? entry.upKbps : -1
+    };
+  }
+
+  _consumeTorrentDownloadTokens(torrent, downKbps) {
+    const rate = downKbps * 1024;
+    if (rate <= 0) return true;
+    const blockBytes = 16384;
+    const maxBurst = Math.max(blockBytes * 2, rate * 0.5);
+    const now = Date.now();
+    let bucket = torrent._dlBucket;
+    if (!bucket) {
+      bucket = { tokens: maxBurst, lastAt: now, timer: null };
+      torrent._dlBucket = bucket;
+    } else {
+      const elapsedSec = Math.max(0, (now - bucket.lastAt) / 1000);
+      bucket.tokens = Math.min(maxBurst, bucket.tokens + elapsedSec * rate);
+      bucket.lastAt = now;
+    }
+    if (bucket.tokens >= blockBytes) {
+      bucket.tokens -= blockBytes;
+      return true;
+    }
+    const waitMs = Math.max(15, Math.min(250, Math.ceil(((blockBytes - bucket.tokens) / rate) * 1000)));
+    if (!bucket.timer) {
+      bucket.timer = setTimeout(() => {
+        bucket.timer = null;
+        if (!torrent.destroyed && !torrent.paused) {
+          try {
+            torrent._update?.();
+          } catch {}
+        }
+      }, waitMs);
+      bucket.timer.unref?.();
+    }
+    return false;
+  }
+
+  _reserveTorrentUploadDelay(torrent, upKbps, length) {
+    const rate = upKbps * 1024;
+    if (rate <= 0) return 0;
+    const now = Date.now();
+    if (!torrent._ulBucket) {
+      torrent._ulBucket = { nextSendAt: now };
+    }
+    const bucket = torrent._ulBucket;
+    const bytes = Math.max(1024, Number(length) || 16384);
+    const durationMs = (bytes / rate) * 1000;
+    const sendAt = Math.max(now, bucket.nextSendAt);
+    const delayMs = sendAt - now;
+    if (delayMs > 4000) {
+      return -1;
+    }
+    bucket.nextSendAt = Math.min(now + 4000, sendAt + durationMs);
+    return delayMs;
+  }
+
+  _normalizeTorrentPriority(priority) {
+    const clean = String(priority || "normal").trim().toLowerCase();
+    return TORRENT_PRIORITY_RANK[clean] ? clean : "normal";
+  }
+
+  getTorrentPriority(infoHash) {
+    const hash = String(infoHash || "").toLowerCase();
+    return this.torrentPriorities.get(hash) || "normal";
+  }
+
+  _getMaxActiveDownloadingRank() {
+    let maxRank = 0;
+    for (const t of this.client?.torrents || []) {
+      if (
+        !t.destroyed &&
+        !this._isPreviewTorrent(t) &&
+        !t.done &&
+        !t.paused &&
+        !this.pausedTorrents.has(t.infoHash) &&
+        !this.stoppedTorrents.has(t.infoHash) &&
+        !this.queuedTorrents.has(t.infoHash)
+      ) {
+        const rank = TORRENT_PRIORITY_RANK[this.getTorrentPriority(t.infoHash)] || 2;
+        if (rank > maxRank) maxRank = rank;
+      }
+    }
+    return maxRank;
+  }
+
+  _getRequestCapForTorrent(torrent) {
+    if (!torrent || torrent.destroyed || torrent.done || this._isPreviewTorrent(torrent)) {
+      return Infinity;
+    }
+    const myRank = TORRENT_PRIORITY_RANK[this.getTorrentPriority(torrent.infoHash)] || 2;
+    const maxRank = this._getMaxActiveDownloadingRank();
+    const diff = maxRank - myRank;
+    if (diff <= 0) return Infinity;
+    if (diff === 1) return 3;
+    return 1;
+  }
+
+  _kickActiveTorrents() {
+    for (const t of this.client?.torrents || []) {
+      if (!t.destroyed && !this._isPreviewTorrent(t) && !t.done && !t.paused && !this.pausedTorrents.has(t.infoHash)) {
+        try {
+          t._update?.();
+        } catch {}
+      }
+    }
   }
 
   _setFilePriorityMap(hash, deselectedInput = null, priorityInput = null) {
@@ -1086,8 +1707,10 @@ export class TorrentManager {
     if (priorityInput && typeof priorityInput === "object") {
       for (const [k, v] of Object.entries(priorityInput)) {
         const idx = parseInt(k, 10);
-        if (Number.isInteger(idx) && idx >= 0 && (v === "high" || v === "skip")) {
+        if (Number.isInteger(idx) && idx >= 0 && (v === "high" || v === "low" || v === "skip")) {
           map.set(idx, v);
+        } else if (Number.isInteger(idx) && idx >= 0 && v === "normal") {
+          map.delete(idx);
         }
       }
     }
@@ -1109,6 +1732,13 @@ export class TorrentManager {
             const hash = item.infoHash ? item.infoHash.toLowerCase() : null;
             if (hash) {
               this._setFilePriorityMap(hash, item.deselectedFiles, item.filePriorities);
+              const prio = this._normalizeTorrentPriority(item.priority);
+              if (prio !== "normal") this.torrentPriorities.set(hash, prio);
+              const downLim = this._normalizeLimitKbps(item.downloadLimit);
+              const upLim = this._normalizeLimitKbps(item.uploadLimit);
+              if (downLim > 0 || upLim > 0) {
+                this.torrentLimits.set(hash, { downKbps: downLim, upKbps: upLim });
+              }
               if (item.tag) this.torrentTags.set(hash, this._sanitizeTag(item.tag));
               if (item.savePath) this.torrentPaths.set(hash, item.savePath);
               if (item.isCustomPath) this.torrentCustomPaths.add(hash);
@@ -1123,9 +1753,15 @@ export class TorrentManager {
               stopped: Boolean(item.stopped),
               queued: Boolean(item.queued),
               sequential: Boolean(item.sequential),
+              priority: this._normalizeTorrentPriority(item.priority),
+              downloadLimit: this._normalizeLimitKbps(item.downloadLimit),
+              uploadLimit: this._normalizeLimitKbps(item.uploadLimit),
               savePath: item.savePath || "",
               isCustomPath: Boolean(item.isCustomPath),
               isSessionRestore: true,
+              bitfield: typeof item.bitfield === "string" && item.bitfield.length > 0
+                ? Buffer.from(item.bitfield, "base64")
+                : undefined,
               tag: item.tag || ""
             }).catch((err) => {
               this.logger.error("Session Restore Error", err.message, { alwaysConsole: true });
@@ -1141,7 +1777,7 @@ export class TorrentManager {
   saveSession() {
     try {
       const list = this.client.torrents
-        .filter((t) => Boolean(t.infoHash && t.magnetURI))
+        .filter((t) => Boolean(t.infoHash && t.magnetURI && !this._isPreviewTorrent(t)))
         .map((t) => {
           const prioMap = this.filePriorities.get(t.infoHash);
           const deselectedFiles = [];
@@ -1160,12 +1796,18 @@ export class TorrentManager {
             stopped: this.stoppedTorrents.has(t.infoHash),
             queued: this.queuedTorrents.has(t.infoHash),
             sequential: this.sequentialTorrents.has(t.infoHash),
+            priority: this.getTorrentPriority(t.infoHash),
+            downloadLimit: this.getTorrentLimits(t.infoHash).downloadLimit,
+            uploadLimit: this.getTorrentLimits(t.infoHash).uploadLimit,
             completed: Boolean(t.done || this._knownCompleted.has(t.infoHash)),
             tag: this.torrentTags.get(t.infoHash) || "",
             savePath: this.torrentPaths.get(t.infoHash) || t.path || this.downloadDir,
             isCustomPath: this.torrentCustomPaths.has(t.infoHash),
             addedAt: this.torrentAddedAt.get(t.infoHash) || null,
             completedAt: this.torrentCompletedAt.get(t.infoHash) || null,
+            bitfield: t.bitfield?.buffer instanceof Uint8Array
+              ? Buffer.from(t.bitfield.buffer).toString("base64")
+              : undefined,
             deselectedFiles,
             filePriorities
           };
@@ -1190,9 +1832,25 @@ export class TorrentManager {
       }
     }
 
+    let parsedSource = null;
+    try {
+      parsedSource = await parseTorrent(torrentInput);
+    } catch {}
+    const parsedHash = parsedSource?.infoHash ? parsedSource.infoHash.toLowerCase() : null;
+    if (parsedHash) {
+      await this._cancelActivePreview(parsedHash);
+    }
+
     const existing = await this.findTorrent(torrentInput);
     if (existing && !existing.destroyed) {
       return this.serializeTorrent(existing);
+    }
+
+    if (typeof torrentInput === "string" && !options.isSessionRestore && parsedHash) {
+      const cached = this._getCachedPreview(parsedHash);
+      if (cached?.buffer) {
+        torrentInput = Buffer.from(cached.buffer);
+      }
     }
 
     const cleanTag = this._sanitizeTag(options.tag || "");
@@ -1222,6 +1880,10 @@ export class TorrentManager {
       ? options.deselectedFiles.filter((idx) => Number.isInteger(idx) && idx >= 0)
       : null;
 
+    const cleanPriority = this._normalizeTorrentPriority(options.priority);
+    const initDownLimit = this._normalizeLimitKbps(options.downloadLimit);
+    const initUpLimit = this._normalizeLimitKbps(options.uploadLimit);
+
     // Enforce active download queue at add-time unless explicitly paused or relocated
     const startStopped = Boolean(options.stopped);
     let startPaused = Boolean(options.paused || startStopped);
@@ -1247,8 +1909,9 @@ export class TorrentManager {
           path: targetDir,
           destroyStoreOnDestroy: false,
           paused: startPaused,
-          deselect: startPaused,
-          strategy: "sequential"
+          deselect: Boolean(startPaused || (deselectedInput && deselectedInput.length > 0)),
+          strategy: "sequential",
+          ...(options.bitfield ? { bitfield: options.bitfield } : {})
         };
 
         const recordMetadataInit = (t) => {
@@ -1263,6 +1926,12 @@ export class TorrentManager {
             this.torrentCompletedAt.set(hash, options.completedAt);
           }
           if (cleanTag && !this.torrentTags.has(hash)) this.torrentTags.set(hash, cleanTag);
+          if (cleanPriority !== "normal" && !this.torrentPriorities.has(hash)) {
+            this.torrentPriorities.set(hash, cleanPriority);
+          }
+          if ((initDownLimit > 0 || initUpLimit > 0) && !this.torrentLimits.has(hash)) {
+            this.torrentLimits.set(hash, { downKbps: initDownLimit, upKbps: initUpLimit });
+          }
           if ((deselectedInput || options.filePriorities) && !this.filePriorities.has(hash)) {
             this._setFilePriorityMap(hash, deselectedInput, options.filePriorities);
           }
@@ -1278,6 +1947,16 @@ export class TorrentManager {
             this.torrentCompletedAt.set(t.infoHash, options.completedAt);
           }
           if (cleanTag) this.torrentTags.set(t.infoHash, cleanTag);
+          if (cleanPriority !== "normal") {
+            this.torrentPriorities.set(t.infoHash, cleanPriority);
+          } else if (options.priority === "normal") {
+            this.torrentPriorities.delete(t.infoHash);
+          }
+          if (initDownLimit > 0 || initUpLimit > 0) {
+            this.torrentLimits.set(t.infoHash, { downKbps: initDownLimit, upKbps: initUpLimit });
+          } else if (options.downloadLimit !== undefined || options.uploadLimit !== undefined) {
+            this.torrentLimits.delete(t.infoHash);
+          }
           if (deselectedInput || options.filePriorities) {
             this._setFilePriorityMap(t.infoHash, deselectedInput, options.filePriorities);
           }
@@ -1295,6 +1974,13 @@ export class TorrentManager {
               t.resume();
             }
             this._applyActiveSelections(t);
+            if (Array.isArray(parsedSource?.peerAddresses)) {
+              for (const peerAddr of parsedSource.peerAddresses) {
+                try {
+                  t.addPeer?.(peerAddr);
+                } catch {}
+              }
+            }
           }
 
           if (t.done) {
@@ -1304,6 +1990,8 @@ export class TorrentManager {
             }
           }
 
+          this.enforceLifecycleRules().catch(() => {});
+          this._kickActiveTorrents();
           this.saveSession();
           finish(this.serializeTorrent(t));
         });
@@ -1383,8 +2071,9 @@ export class TorrentManager {
             }
           }
 
-          // Enforce queue right away so next queued torrent can start
+          // Enforce queue right away so next queued torrent can start and release low-priority throttling
           this.enforceLifecycleRules().catch(() => {});
+          this._kickActiveTorrents();
 
           if (completedSnapshot) {
             if (this.settings.notificationsEnabled && this.onTorrentComplete) {
@@ -1499,7 +2188,9 @@ export class TorrentManager {
     if (!torrent || torrent.destroyed) return;
     const hash = torrent.infoHash;
     const isSeq = this.sequentialTorrents.has(hash);
-    const basePriority = isSeq ? 1 : 0;
+    const torrentPrio = this.getTorrentPriority(hash);
+    const torrentBoost = torrentPrio === "high" ? 3 : torrentPrio === "low" ? 0 : 1;
+    const basePriority = torrentBoost + (isSeq ? 1 : 0);
     torrent.strategy = "sequential";
     if (torrent._rarityMap) {
       try { torrent._rarityMap.destroy(); } catch (_) {}
@@ -1510,6 +2201,9 @@ export class TorrentManager {
 
     const prioMap = this.filePriorities.get(hash);
     if (!prioMap || prioMap.size === 0) {
+      if (torrent._selections && typeof torrent._selections.clear === "function") {
+        torrent._selections.clear();
+      }
       torrent.select(0, torrent.pieces.length - 1, basePriority);
       return;
     }
@@ -1518,11 +2212,40 @@ export class TorrentManager {
       torrent._selections.clear();
     }
     if (Array.isArray(torrent.files)) {
-      for (let i = 0; i < torrent.files.length; i += 1) {
-        const prio = prioMap.get(i) || "normal";
-        if (prio !== "skip" && torrent.files[i].length > 0) {
-          torrent.files[i].select(prio === "high" ? basePriority + 2 : basePriority);
+      const rankedFiles = torrent.files
+        .map((file, idx) => {
+          const prio = prioMap.get(idx) || "normal";
+          return { file, prio, rank: FILE_PRIORITY_RANK[prio] ?? 2 };
+        })
+        .filter((entry) => entry.prio !== "skip" && entry.file && entry.file.length > 0)
+        .sort((a, b) => b.rank - a.rank);
+
+      const totalPieces = torrent.pieces.length;
+      const canDirectPush = Array.isArray(torrent._selections?._items);
+      for (const entry of rankedFiles) {
+        const numericPriority =
+          entry.prio === "high"
+            ? basePriority + 3
+            : entry.prio === "low"
+              ? Math.max(0, basePriority - 1)
+              : basePriority + 1;
+        const from = Number.isInteger(entry.file._startPiece) ? entry.file._startPiece : 0;
+        const to = Number.isInteger(entry.file._endPiece) ? entry.file._endPiece : totalPieces - 1;
+        if (canDirectPush && from >= 0 && to >= from && to < totalPieces) {
+          torrent._selections._items.push({
+            from,
+            to,
+            offset: 0,
+            priority: numericPriority,
+            notify: undefined,
+            isStreamSelection: false
+          });
+        } else {
+          entry.file.select(numericPriority);
         }
+      }
+      if (canDirectPush && typeof torrent._selections.sort === "function") {
+        torrent._selections.sort((a, b) => b.priority - a.priority);
       }
     }
     if (typeof torrent._updateSelections === "function") {
@@ -1629,8 +2352,8 @@ export class TorrentManager {
   }
 
   async setFilePriority(infoHash, fileIndex, priority = "normal") {
-    if (!["high", "normal", "skip"].includes(priority)) {
-      throw new Error("Invalid file priority (expected high, normal, or skip)");
+    if (!["high", "normal", "low", "skip"].includes(priority)) {
+      throw new Error("Invalid file priority (expected high, normal, low, or skip)");
     }
     const torrent = await this.findTorrent(infoHash);
     if (!torrent || torrent.destroyed || !Array.isArray(torrent.files) || !torrent.files[fileIndex]) {
@@ -1658,6 +2381,63 @@ export class TorrentManager {
     torrent._prioVersion = (torrent._prioVersion || 0) + 1;
     this.saveSession();
     this.logger.info("File Priority", `${torrent.files[fileIndex].name} -> ${priority} (${torrent.name || hash})`);
+    return true;
+  }
+
+  async setTorrentLimits(infoHash, { downloadLimit, uploadLimit } = {}) {
+    const torrent = await this.findTorrent(infoHash);
+    if (!torrent || torrent.destroyed) return false;
+
+    const hash = torrent.infoHash || String(infoHash).toLowerCase();
+    const current = this.getTorrentLimits(hash);
+    const nextDown = downloadLimit !== undefined ? this._normalizeLimitKbps(downloadLimit) : current.downloadLimit;
+    const nextUp = uploadLimit !== undefined ? this._normalizeLimitKbps(uploadLimit) : current.uploadLimit;
+
+    if (nextDown <= 0 && nextUp <= 0) {
+      this.torrentLimits.delete(hash);
+    } else {
+      this.torrentLimits.set(hash, { downKbps: nextDown, upKbps: nextUp });
+    }
+
+    if (torrent._dlBucket?.timer) {
+      clearTimeout(torrent._dlBucket.timer);
+    }
+    delete torrent._dlBucket;
+    delete torrent._ulBucket;
+
+    this.saveSession();
+    const downLabel = nextDown > 0 ? `${nextDown} KB/s` : "unlimited";
+    const upLabel = nextUp > 0 ? `${nextUp} KB/s` : "unlimited";
+    this.logger.info("Speed Limits", `${torrent.name || hash}: down=${downLabel}, up=${upLabel}`);
+    try {
+      torrent._update?.();
+    } catch {}
+    return true;
+  }
+
+  async setTorrentPriority(infoHash, priority = "normal") {
+    const clean = String(priority || "").trim().toLowerCase();
+    if (!TORRENT_PRIORITY_RANK[clean]) {
+      throw new Error("Invalid torrent priority (expected high, normal, or low)");
+    }
+    const torrent = await this.findTorrent(infoHash);
+    if (!torrent || torrent.destroyed) return false;
+
+    const hash = torrent.infoHash || String(infoHash).toLowerCase();
+    if (clean === "normal") {
+      this.torrentPriorities.delete(hash);
+    } else {
+      this.torrentPriorities.set(hash, clean);
+    }
+
+    if (!this.pausedTorrents.has(hash)) {
+      this._applyActiveSelections(torrent);
+    }
+
+    this.saveSession();
+    this.logger.info("Priority", `${torrent.name || hash} -> ${clean}`);
+    await this.enforceLifecycleRules().catch(() => {});
+    this._kickActiveTorrents();
     return true;
   }
 
@@ -1722,7 +2502,7 @@ export class TorrentManager {
   _countActiveDownloads() {
     let count = 0;
     for (const t of this.client.torrents) {
-      if (!t.destroyed && !t.done && !this.pausedTorrents.has(t.infoHash) && !this.queuedTorrents.has(t.infoHash)) {
+      if (!t.destroyed && !this._isPreviewTorrent(t) && !t.done && !this.pausedTorrents.has(t.infoHash) && !this.queuedTorrents.has(t.infoHash)) {
         count += 1;
       }
     }
@@ -1738,6 +2518,7 @@ export class TorrentManager {
       for (const t of [...this.client.torrents]) {
         if (
           !t.destroyed &&
+          !this._isPreviewTorrent(t) &&
           t.done &&
           !this.pausedTorrents.has(t.infoHash) &&
           !this.stoppedTorrents.has(t.infoHash) &&
@@ -1752,30 +2533,86 @@ export class TorrentManager {
       }
     }
 
-    // 2. Max active download queue management
+    // 2. Max active download queue management (respects torrent priority: high > normal > low)
     const cap = this.settings.maxActiveDownloads;
     if (cap > 0) {
-      let active = this._countActiveDownloads();
+      const getActiveDownloading = () =>
+        this.client.torrents.filter(
+          (t) =>
+            !t.destroyed &&
+            !this._isPreviewTorrent(t) &&
+            !t.done &&
+            !this.pausedTorrents.has(t.infoHash) &&
+            !this.queuedTorrents.has(t.infoHash)
+        );
 
-      // Queue excess active downloads (newest first)
+      let activeList = getActiveDownloading();
+      let active = activeList.length;
+
+      // Queue excess active downloads (lowest priority first, then newest)
       if (active > cap) {
-        for (let i = this.client.torrents.length - 1; i >= 0 && active > cap; i -= 1) {
-          const t = this.client.torrents[i];
-          if (!t.destroyed && !t.done && !this.pausedTorrents.has(t.infoHash) && !this.queuedTorrents.has(t.infoHash)) {
-            this.pausedTorrents.add(t.infoHash);
-            this.queuedTorrents.add(t.infoHash);
-            this._applyPauseState(t);
-            this.logger.info("Queue", `Queued ${t.name || t.infoHash} (active cap ${cap})`);
-            active -= 1;
-            changed = true;
-          }
+        const demoteOrder = activeList
+          .map((t, idx) => ({ t, idx, rank: TORRENT_PRIORITY_RANK[this.getTorrentPriority(t.infoHash)] || 2 }))
+          .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : b.idx - a.idx));
+
+        for (const item of demoteOrder) {
+          if (active <= cap) break;
+          const t = item.t;
+          this.pausedTorrents.add(t.infoHash);
+          this.queuedTorrents.add(t.infoHash);
+          this._applyPauseState(t);
+          this.logger.info("Queue", `Queued ${t.name || t.infoHash} (priority=${this.getTorrentPriority(t.infoHash)}, cap=${cap})`);
+          active -= 1;
+          changed = true;
         }
       }
 
-      // Start queued downloads while slots are available
+      // Preempt strictly lower-priority active downloads when a higher-priority torrent is queued
+      if (this.queuedTorrents.size > 0) {
+        const queuedRanked = [...this.queuedTorrents]
+          .map((hash, idx) => ({ hash, idx, rank: TORRENT_PRIORITY_RANK[this.getTorrentPriority(hash)] || 2 }))
+          .sort((a, b) => (b.rank !== a.rank ? b.rank - a.rank : a.idx - b.idx));
+
+        const activeRanked = getActiveDownloading()
+          .map((t, idx) => ({ t, idx, rank: TORRENT_PRIORITY_RANK[this.getTorrentPriority(t.infoHash)] || 2 }))
+          .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : b.idx - a.idx));
+
+        let qIdx = 0;
+        let aIdx = 0;
+        while (qIdx < queuedRanked.length && aIdx < activeRanked.length && active >= cap) {
+          const topQ = queuedRanked[qIdx];
+          const lowA = activeRanked[aIdx];
+          if (topQ.rank <= lowA.rank) break;
+          const qTorrent = await this.findTorrent(topQ.hash);
+          if (!qTorrent || qTorrent.destroyed || qTorrent.done) {
+            this.queuedTorrents.delete(topQ.hash);
+            qIdx += 1;
+            continue;
+          }
+          this.pausedTorrents.add(lowA.t.infoHash);
+          this.queuedTorrents.add(lowA.t.infoHash);
+          this._applyPauseState(lowA.t);
+          this.queuedTorrents.delete(topQ.hash);
+          this.pausedTorrents.delete(topQ.hash);
+          qTorrent._startAsDeselected = false;
+          if (typeof qTorrent.resume === "function") qTorrent.resume();
+          this._applyActiveSelections(qTorrent);
+          this.logger.info("Queue", `Promoted ${qTorrent.name || topQ.hash} (${this.getTorrentPriority(topQ.hash)}) over ${lowA.t.name || lowA.t.infoHash} (${this.getTorrentPriority(lowA.t.infoHash)})`);
+          changed = true;
+          qIdx += 1;
+          aIdx += 1;
+        }
+      }
+
+      // Start queued downloads while slots are available (highest priority first)
       if (active < cap && this.queuedTorrents.size > 0) {
-        for (const hash of [...this.queuedTorrents]) {
+        const promoteOrder = [...this.queuedTorrents]
+          .map((hash, idx) => ({ hash, idx, rank: TORRENT_PRIORITY_RANK[this.getTorrentPriority(hash)] || 2 }))
+          .sort((a, b) => (b.rank !== a.rank ? b.rank - a.rank : a.idx - b.idx));
+
+        for (const item of promoteOrder) {
           if (active >= cap) break;
+          const hash = item.hash;
           const t = await this.findTorrent(hash);
           if (!t || t.destroyed || t.done) {
             this.queuedTorrents.delete(hash);
@@ -1838,6 +2675,7 @@ export class TorrentManager {
     this.saveSession();
     this.logger.info("Torrent", `Paused ${torrent.name || hash}`);
     this.enforceLifecycleRules().catch(() => {});
+    this._kickActiveTorrents();
     return true;
   }
 
@@ -1853,6 +2691,7 @@ export class TorrentManager {
     this.saveSession();
     this.logger.info("Torrent", `Stopped ${torrent.name || hash}`);
     this.enforceLifecycleRules().catch(() => {});
+    this._kickActiveTorrents();
     return true;
   }
 
@@ -1967,6 +2806,8 @@ export class TorrentManager {
     this.stoppedTorrents.delete(hash);
     this.queuedTorrents.delete(hash);
     this.sequentialTorrents.delete(hash);
+    this.torrentPriorities.delete(hash);
+    this.torrentLimits.delete(hash);
     this.filePriorities.delete(hash);
     this.torrentTags.delete(hash);
     this.torrentPaths.delete(hash);
@@ -1988,6 +2829,7 @@ export class TorrentManager {
       if (idx !== -1) this.client.torrents.splice(idx, 1);
       this.saveSession();
       this.enforceLifecycleRules().catch(() => {});
+      this._kickActiveTorrents();
       if (deleteFiles) {
         this._deleteTorrentFiles(torrentPath, torrentName);
       }
@@ -2001,6 +2843,7 @@ export class TorrentManager {
         done = true;
         this.saveSession();
         this.enforceLifecycleRules().catch(() => {});
+        this._kickActiveTorrents();
         if (deleteFiles) {
           this._deleteTorrentFiles(torrentPath, torrentName);
         }
@@ -2371,6 +3214,9 @@ export class TorrentManager {
       primaryTracker,
       path: t.path || this.torrentPaths.get(t.infoHash) || this.downloadDir,
       tag: this.torrentTags.get(t.infoHash) || "",
+      priority: this.getTorrentPriority(t.infoHash),
+      downloadLimit: this.getTorrentLimits(t.infoHash).downloadLimit,
+      uploadLimit: this.getTorrentLimits(t.infoHash).uploadLimit,
       magnetURI: t.magnetURI,
       sequential: isSeq,
       stopped: isStopped,
@@ -2449,7 +3295,7 @@ export class TorrentManager {
     let upSpeed = 0;
     let activeCount = 0;
     for (const t of this.client.torrents) {
-      if (!t.infoHash || t.destroyed) continue;
+      if (!t.infoHash || t.destroyed || this._isPreviewTorrent(t)) continue;
       downSpeed += t.downloadSpeed || 0;
       upSpeed += t.uploadSpeed || 0;
       const isQueued = this.queuedTorrents.has(t.infoHash);
@@ -2464,7 +3310,7 @@ export class TorrentManager {
 
   getAllTorrents() {
     return this.client.torrents
-      .filter((t) => Boolean(t.infoHash))
+      .filter((t) => Boolean(t.infoHash && !this._isPreviewTorrent(t)))
       .map((t) => this.serializeTorrent(t));
   }
 
@@ -2555,6 +3401,11 @@ export class TorrentManager {
       clearInterval(this._lifecycleTimer);
       this._lifecycleTimer = null;
     }
+    for (const active of [...this._activePreviews.values()]) {
+      Promise.resolve(active.cancel()).catch(() => {});
+    }
+    this._activePreviews.clear();
+    this._previewInfoHashes.clear();
     this.saveSession();
     if (this.client && !this.client.destroyed) {
       this.client.destroy();

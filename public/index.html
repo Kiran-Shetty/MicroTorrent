@@ -12,58 +12,53 @@
 <body>
   <div class="app-layout">
 
-    <!-- Top Toolbar (Clean Controls & Search — No Duplicate Speed Readouts) -->
-    <header class="toolbar">
-      <div class="toolbar-brand">
+    <!-- Classic Desktop Menu Bar -->
+    <nav class="menubar" id="menubar" aria-label="Application menu">
+      <div class="menubar-left">
+        <div class="menu-item-wrap">
+          <button type="button" class="menu-trigger" data-menu="file" aria-haspopup="true" aria-expanded="false">File</button>
+          <div class="menu-dropdown" data-menu-panel="file" role="menu">
+            <button type="button" class="menu-entry" data-menu-action="add-file" role="menuitem">Add Torrent... <span class="menu-accel">Ctrl+O</span></button>
+            <button type="button" class="menu-entry" data-menu-action="add-magnet" role="menuitem">Add Torrent from URL / Magnet...</button>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-entry" data-menu-action="resume-all" role="menuitem">Resume All Torrents</button>
+            <button type="button" class="menu-entry" data-menu-action="pause-all" role="menuitem">Pause All Torrents</button>
+            <button type="button" class="menu-entry" data-menu-action="stop-all" role="menuitem">Stop All Torrents</button>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-entry" data-menu-action="open-downloads" role="menuitem">Open Downloads Folder</button>
+          </div>
+        </div>
+
+        <div class="menu-item-wrap">
+          <button type="button" class="menu-trigger" data-menu="options" aria-haspopup="true" aria-expanded="false">Options</button>
+          <div class="menu-dropdown" data-menu-panel="options" role="menu">
+            <button type="button" class="menu-entry" data-menu-action="open-settings" role="menuitem">Preferences... <span class="menu-accel">Ctrl+P</span></button>
+            <button type="button" class="menu-entry" data-menu-action="open-global-limits" role="menuitem">Global Speed Limits...</button>
+            <button type="button" class="menu-entry" data-menu-action="open-network" role="menuitem">Multi-Network &amp; Adapters...</button>
+            <button type="button" class="menu-entry" data-menu-action="open-schedule" role="menuitem">Bandwidth Scheduler...</button>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-entry" data-menu-action="toggle-sidebar" role="menuitem"><span class="menu-check" id="menu-check-sidebar">&#x2713;</span> Show Category Tree</button>
+            <button type="button" class="menu-entry" data-menu-action="toggle-details" role="menuitem"><span class="menu-check" id="menu-check-details">&#x2713;</span> Show Detailed Info</button>
+            <button type="button" class="menu-entry" data-menu-action="reset-layout" role="menuitem">Reset Panel Layout</button>
+          </div>
+        </div>
+
+        <div class="menu-item-wrap">
+          <button type="button" class="menu-trigger" data-menu="help" aria-haspopup="true" aria-expanded="false">Help</button>
+          <div class="menu-dropdown" data-menu-panel="help" role="menu">
+            <button type="button" class="menu-entry" data-menu-action="open-logs" role="menuitem">Application Logs</button>
+            <button type="button" class="menu-entry" data-menu-action="check-updates" role="menuitem">Check for Updates...</button>
+            <div class="menu-divider"></div>
+            <button type="button" class="menu-entry" data-menu-action="open-about" role="menuitem">About MicroTorrent</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="menubar-brand">
         <img src="logo.png" alt="MicroTorrent" class="logo-img">
         <span class="brand-name">MicroTorrent</span>
       </div>
-
-      <div class="toolbar-actions">
-        <button id="btn-add-file" class="btn btn-primary" title="Open .torrent file">
-          <span class="btn-icon">&#x1F4C2;</span> Add Torrent
-        </button>
-        <button id="btn-add-magnet" class="btn btn-secondary" title="Add Magnet Link">
-          <span class="btn-icon">&#x1F9F2;</span> Add Magnet
-        </button>
-        <input type="file" id="file-input" accept=".torrent" style="display:none">
-
-        <div class="divider"></div>
-
-        <button id="btn-resume" class="btn btn-icon-only" title="Resume Selected" aria-label="Resume Selected" disabled>&#x25B6;</button>
-        <button id="btn-pause" class="btn btn-icon-only" title="Pause Selected" aria-label="Pause Selected" disabled>&#x23F8;</button>
-        <button id="btn-stop" class="btn btn-icon-only" title="Stop Selected (Disconnect Peers &amp; Stop Seeding)" aria-label="Stop Selected" disabled>&#x23F9;</button>
-        <button id="btn-recheck" class="btn btn-icon-only" title="Force Re-check / Verify Files" aria-label="Force Re-check Files" disabled>&#x21BB;</button>
-        <button id="btn-delete" class="btn btn-icon-only btn-danger" title="Remove Selected (Del)" aria-label="Remove Selected" disabled>&#x1F5D1;</button>
-
-        <div class="divider"></div>
-
-        <button id="btn-sequential" class="btn" title="Download pieces in order for streaming / preview" disabled>
-          &#x26A1; Sequential: Off
-        </button>
-        <button id="btn-open-folder" class="btn" title="Open Selected Download Folder" disabled>
-          &#x1F4C1; Folder
-        </button>
-        <button id="btn-open-downloads" class="btn" title="Open Downloads Directory">
-          &#x1F4E5; Downloads
-        </button>
-
-        <div class="divider"></div>
-
-        <button id="btn-pause-all" class="btn btn-pause-all" title="Pause All Torrents">&#x23F8; Pause All</button>
-        <button id="btn-stop-all" class="btn btn-stop-all" title="Stop All Torrents (Disconnect Peers &amp; Seeding)">&#x23F9; Stop All</button>
-        <button id="btn-resume-all" class="btn btn-resume-all" title="Resume All Torrents">&#x25B6; Resume All</button>
-        <button id="btn-toggle-sidebar" class="btn btn-icon-only btn-toggle active" title="Toggle Categories Sidebar" aria-label="Toggle Categories Sidebar" aria-pressed="true">&#x25E7;</button>
-        <button id="btn-toggle-details" class="btn btn-icon-only btn-toggle active" title="Toggle Details Panel" aria-label="Toggle Details Panel" aria-pressed="true">&#x25E8;</button>
-        <button id="btn-settings" class="btn" title="Preferences &amp; Multi-Network Settings">
-          &#x2699; Settings
-        </button>
-      </div>
-
-      <div class="toolbar-search">
-        <input type="text" id="search-input" placeholder="Filter torrents (Ctrl+F)..." aria-label="Filter torrents">
-      </div>
-    </header>
+    </nav>
 
     <!-- Cancelable Post-Download Power / Exit Countdown Banner -->
     <div id="completion-banner" class="completion-banner" role="alert" style="display:none;">
@@ -90,15 +85,19 @@
       </div>
     </div>
 
-    <!-- Main Workspace -->
+    <!-- Main Workspace (Full-height Left Tree + Right Content) -->
     <div class="workspace">
 
-      <!-- Left Sidebar Categories & Per-Adapter Breakdown -->
+      <!-- Left Tree Sidebar & Per-Adapter Breakdown -->
       <aside class="sidebar" id="sidebar">
         <div class="sidebar-scroll">
-          <div class="sidebar-section">
-            <div class="sidebar-title">Categories</div>
-            <ul class="category-list" id="sidebar-categories">
+          <div class="sidebar-tree-group" id="sidebar-torrents-group">
+            <button type="button" class="sidebar-tree-toggle expanded" id="btn-tree-torrents" aria-expanded="true">
+              <span class="tree-caret">&#x25BE;</span>
+              <span class="cat-icon">&#x21C5;</span>
+              <span class="tree-label">Torrents (<span id="count-torrents-tree">0</span>)</span>
+            </button>
+            <ul class="category-list sidebar-tree-children" id="sidebar-categories">
               <li class="active" data-filter="all">
                 <span class="cat-icon">&#x1F4E6;</span> All <span class="badge" id="count-all">0</span>
               </li>
@@ -129,9 +128,13 @@
             </ul>
           </div>
 
-          <div class="sidebar-section" id="sidebar-tags-section" style="display:none;">
-            <div class="sidebar-title">Tags</div>
-            <ul class="category-list" id="sidebar-tags-list"></ul>
+          <div class="sidebar-tree-group" id="sidebar-tags-section" style="display:none;">
+            <button type="button" class="sidebar-tree-toggle expanded" id="btn-tree-tags" aria-expanded="true">
+              <span class="tree-caret">&#x25BE;</span>
+              <span class="cat-icon">&#x1F3F7;</span>
+              <span class="tree-label">Tags (<span id="count-tags-tree">0</span>)</span>
+            </button>
+            <ul class="category-list sidebar-tree-children" id="sidebar-tags-list"></ul>
           </div>
         </div>
 
@@ -143,8 +146,65 @@
 
       <div id="sidebar-resizer" class="panel-resizer panel-resizer-vertical" role="separator" aria-orientation="vertical" aria-label="Resize categories sidebar" tabindex="0" title="Drag to resize sidebar (double-click to reset)"></div>
 
-      <!-- Content Area -->
+      <!-- Right Content Area: Classic Icon Toolbar + Torrent Grid + Details Pane -->
       <main class="content-area">
+
+        <header class="toolbar">
+          <div class="toolbar-actions">
+            <button id="btn-add-file" class="btn btn-tb-add" title="Add Torrent File(s)...">
+              <span class="tb-plus">&#x2795;</span>
+            </button>
+            <button id="btn-add-magnet" class="btn btn-tb-magnet" title="Add Magnet URL(s)...">
+              &#x1F517;
+            </button>
+            <button id="btn-open-downloads" class="btn btn-icon-only" title="Open Downloads Directory">
+              &#x1F4E5;
+            </button>
+            <button id="btn-open-folder" class="btn btn-icon-only" title="Open Selected Download Folder" disabled>
+              &#x1F4C1;
+            </button>
+            <button id="btn-delete" class="btn btn-icon-only btn-danger" title="Remove Selected (Del)" aria-label="Remove Selected" disabled>
+              &#x1F5D1;
+            </button>
+            <input type="file" id="file-input" accept=".torrent" multiple style="display:none">
+
+            <div class="divider"></div>
+
+            <button id="btn-resume" class="btn btn-icon-only" title="Start / Resume Selected" aria-label="Resume Selected" disabled>&#x25B6;</button>
+            <button id="btn-pause" class="btn btn-icon-only" title="Pause Selected" aria-label="Pause Selected" disabled>&#x23F8;</button>
+            <button id="btn-stop" class="btn btn-icon-only" title="Stop Selected (Disconnect Peers &amp; Stop Seeding)" aria-label="Stop Selected" disabled>&#x23F9;</button>
+            <button id="btn-recheck" class="btn btn-icon-only" title="Force Re-check / Verify Files" aria-label="Force Re-check Files" disabled>&#x21BB;</button>
+
+            <div class="divider"></div>
+
+            <button id="btn-queue-up" class="btn btn-icon-only" title="Move Up in Queue" aria-label="Move Up in Queue" disabled>&#x25B2;</button>
+            <button id="btn-queue-down" class="btn btn-icon-only" title="Move Down in Queue" aria-label="Move Down in Queue" disabled>&#x25BC;</button>
+            <select id="toolbar-torrent-priority" class="toolbar-select" title="Download priority for selected torrent(s)" aria-label="Download priority" disabled>
+              <option value="high">Priority: High</option>
+              <option value="normal" selected>Priority: Normal</option>
+              <option value="low">Priority: Low</option>
+            </select>
+            <button id="btn-sequential" class="btn btn-tb-compact" title="Download pieces in order for streaming / preview" disabled>
+              &#x26A1; Sequential: Off
+            </button>
+
+            <div class="divider"></div>
+
+            <button id="btn-pause-all" class="btn btn-tb-compact btn-pause-all" title="Pause All Torrents">&#x23F8; Pause All</button>
+            <button id="btn-stop-all" class="btn btn-tb-compact btn-stop-all" title="Stop All Torrents">&#x23F9; Stop All</button>
+            <button id="btn-resume-all" class="btn btn-tb-compact btn-resume-all" title="Resume All Torrents">&#x25B6; Resume All</button>
+          </div>
+
+          <div class="toolbar-right">
+            <div class="toolbar-search">
+              <span class="search-glyph" aria-hidden="true">&#x1F50D;</span>
+              <input type="text" id="search-input" placeholder="Search / Filter (Ctrl+F)..." aria-label="Filter torrents">
+            </div>
+            <button id="btn-toggle-sidebar" class="btn btn-icon-only btn-toggle active" title="Toggle Category Tree" aria-label="Toggle Categories Sidebar" aria-pressed="true">&#x25E7;</button>
+            <button id="btn-toggle-details" class="btn btn-icon-only btn-toggle active" title="Toggle Detailed Info Panel" aria-label="Toggle Details Panel" aria-pressed="true">&#x25E8;</button>
+            <button id="btn-settings" class="btn btn-icon-only" title="Preferences &amp; Multi-Network Settings" aria-label="Preferences">&#x2699;</button>
+          </div>
+        </header>
 
         <!-- Torrent Table Container -->
         <div class="table-container">
@@ -156,7 +216,7 @@
           <div id="empty-state" class="empty-state">
             <div class="empty-icon">&#x21C5;</div>
             <div class="empty-title">No Torrents Added</div>
-            <div class="empty-sub">Drag and drop a <code>.torrent</code> file anywhere here, or click <strong>Add Magnet</strong> above.</div>
+            <div class="empty-sub">Drag and drop a <code>.torrent</code> file anywhere here, or click <strong>+ / Magnet</strong> above.</div>
           </div>
         </div>
 
@@ -164,15 +224,36 @@
         <div id="details-resizer" class="panel-resizer panel-resizer-horizontal" role="separator" aria-orientation="horizontal" aria-label="Resize details panel" tabindex="0" title="Drag to resize details panel (double-click to reset)"></div>
         <div class="details-panel" id="details-panel">
           <div class="details-tabs">
-            <button class="tab-btn active" data-tab="general">General</button>
-            <button class="tab-btn" data-tab="files">Files (<span id="files-count">0</span>)</button>
-            <button class="tab-btn" data-tab="peers">Peers (<span id="peers-count">0</span>)</button>
-            <button class="tab-btn" data-tab="speed">Speed</button>
-            <button class="tab-btn" data-tab="trackers">Trackers (<span id="trackers-count">0</span>)</button>
-            <button class="tab-btn" id="btn-tab-logs" data-tab="logs">Logs (<span id="logs-count">0</span>)</button>
+            <div class="details-tabs-left">
+              <button class="tab-btn" data-tab="files">Files (<span id="files-count">0</span>)</button>
+              <button class="tab-btn active" data-tab="general">Info</button>
+              <button class="tab-btn" data-tab="peers">Peers (<span id="peers-count">0</span>)</button>
+              <button class="tab-btn" data-tab="trackers">Trackers (<span id="trackers-count">0</span>)</button>
+              <button class="tab-btn" data-tab="speed">Speed</button>
+              <button class="tab-btn" id="btn-tab-logs" data-tab="logs">Logs (<span id="logs-count">0</span>)</button>
+            </div>
+            <button type="button" class="details-collapse-btn" id="btn-collapse-details" title="Hide Details Panel" aria-label="Hide Details Panel">&#x2304;</button>
           </div>
 
           <div class="tab-content" id="tab-general">
+            <div class="info-bars-panel">
+              <div class="info-bar-row">
+                <span class="info-bar-label">Downloaded:</span>
+                <div class="info-bar-track">
+                  <canvas id="info-downloaded-canvas" class="info-piece-canvas"></canvas>
+                </div>
+                <span id="info-downloaded-pct" class="info-bar-value">0.0 %</span>
+              </div>
+              <div class="info-bar-row">
+                <span class="info-bar-label">Availability:</span>
+                <div class="info-bar-track">
+                  <canvas id="info-availability-canvas" class="info-piece-canvas"></canvas>
+                </div>
+                <span id="info-availability-val" class="info-bar-value">0.000</span>
+              </div>
+            </div>
+
+            <div class="info-section-title">Transfer</div>
             <div class="general-grid">
               <div class="info-group">
                 <label>Name:</label>
@@ -187,25 +268,6 @@
                 <span id="detail-availability">-</span>
               </div>
               <div class="info-group">
-                <label>Tag:</label>
-                <span id="detail-tag">-</span>
-              </div>
-              <div class="info-group">
-                <label>InfoHash:</label>
-                <span style="display:inline-flex; align-items:center; gap:6px;">
-                  <span id="detail-hash" class="mono">-</span>
-                  <button id="btn-copy-magnet" class="btn" style="padding: 1px 6px; font-size: 10px; display:none;" title="Copy Magnet URI">Copy Magnet</button>
-                </span>
-              </div>
-              <div class="info-group">
-                <label>Save Path:</label>
-                <span id="detail-path" class="mono">-</span>
-              </div>
-              <div class="info-group">
-                <label>Total Size:</label>
-                <span id="detail-size">-</span>
-              </div>
-              <div class="info-group">
                 <label>Downloaded:</label>
                 <span id="detail-downloaded">-</span>
               </div>
@@ -214,12 +276,20 @@
                 <span id="detail-uploaded">-</span>
               </div>
               <div class="info-group">
+                <label>ETA:</label>
+                <span id="detail-eta">-</span>
+              </div>
+              <div class="info-group">
+                <label>Total Size:</label>
+                <span id="detail-size">-</span>
+              </div>
+              <div class="info-group">
                 <label>Share Ratio:</label>
                 <span id="detail-ratio">-</span>
               </div>
               <div class="info-group">
-                <label>ETA:</label>
-                <span id="detail-eta">-</span>
+                <label>Tag:</label>
+                <span id="detail-tag">-</span>
               </div>
               <div class="info-group">
                 <label>Added On:</label>
@@ -228,6 +298,24 @@
               <div class="info-group">
                 <label>Completed:</label>
                 <span id="detail-completed">-</span>
+              </div>
+              <div class="info-group">
+                <label>Limits:</label>
+                <span style="display:inline-flex; align-items:center; gap:6px;">
+                  <span id="detail-limits">-</span>
+                  <button id="btn-edit-detail-limits" class="btn" style="padding: 1px 6px; font-size: 10px; display:none;" title="Set per-torrent download &amp; upload limits">Edit</button>
+                </span>
+              </div>
+              <div class="info-group">
+                <label>InfoHash:</label>
+                <span style="display:inline-flex; align-items:center; gap:6px;">
+                  <span id="detail-hash" class="mono">-</span>
+                  <button id="btn-copy-magnet" class="btn" style="padding: 1px 6px; font-size: 10px; display:none;" title="Copy Magnet URI">Copy Magnet</button>
+                </span>
+              </div>
+              <div class="info-group info-group-wide">
+                <label>Save Path:</label>
+                <span id="detail-path" class="mono">-</span>
               </div>
             </div>
           </div>
@@ -370,34 +458,155 @@
           Network: <strong id="network-mode-badge">Default</strong>
         </button>
         <span class="status-separator">|</span>
-        <span class="speed-down">&#x2193; <strong id="status-total-down">0.0 KB/s</strong></span>
+        <button type="button" id="status-down-limit-btn" class="status-speed-btn speed-down" title="Click to set Global Download Limit">
+          &#x2193; <strong id="status-total-down">0.0 KB/s</strong><span id="status-down-cap" class="speed-cap-tag"></span>
+        </button>
         <span class="status-separator">|</span>
-        <span class="speed-up">&#x2191; <strong id="status-total-up">0.0 KB/s</strong></span>
+        <button type="button" id="status-up-limit-btn" class="status-speed-btn speed-up" title="Click to set Global Upload Limit">
+          &#x2191; <strong id="status-total-up">0.0 KB/s</strong><span id="status-up-cap" class="speed-cap-tag"></span>
+        </button>
       </div>
     </footer>
 
   </div>
 
+  <!-- Global Speed Limits Popover -->
+  <div id="speed-limit-popover" class="speed-limit-popover" role="dialog" aria-label="Global Speed Limits">
+    <div class="speed-popover-header">
+      <strong id="speed-popover-title">Global Speed Limits</strong>
+      <button type="button" class="modal-close" id="speed-popover-close" aria-label="Close speed limits">&times;</button>
+    </div>
+    <div class="speed-popover-section">
+      <div class="speed-popover-row">
+        <label for="popover-down-limit"><strong>Download Limit:</strong></label>
+        <div class="speed-input-group">
+          <input type="number" id="popover-down-limit" class="settings-input speed-num-input" min="0" placeholder="Unlimited">
+          <select id="popover-down-unit" class="file-priority-select" aria-label="Download limit unit">
+            <option value="mb" selected>MB/s</option>
+            <option value="kb">KB/s</option>
+            <option value="mbps">Mbps</option>
+          </select>
+        </div>
+      </div>
+      <div class="speed-presets" data-target="down">
+        <button type="button" class="btn speed-preset-btn" data-kbps="-1">Unlimited</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="512">512K</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="1024">1 MB/s</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="2048">2 MB/s</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="5120">5 MB/s</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="10240">10 MB/s</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="25600">25 MB/s</button>
+      </div>
+    </div>
+    <div class="speed-popover-section">
+      <div class="speed-popover-row">
+        <label for="popover-up-limit"><strong>Upload Limit:</strong></label>
+        <div class="speed-input-group">
+          <input type="number" id="popover-up-limit" class="settings-input speed-num-input" min="0" step="any" placeholder="Unlimited">
+          <select id="popover-up-unit" class="file-priority-select" aria-label="Upload limit unit">
+            <option value="mb" selected>MB/s</option>
+            <option value="kb">KB/s</option>
+            <option value="mbps">Mbps</option>
+          </select>
+        </div>
+      </div>
+      <div class="speed-presets" data-target="up">
+        <button type="button" class="btn speed-preset-btn" data-kbps="-1">Unlimited</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="100">100K</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="256">256K</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="512">512K</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="1024">1 MB/s</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="2048">2 MB/s</button>
+        <button type="button" class="btn speed-preset-btn" data-kbps="5120">5 MB/s</button>
+      </div>
+    </div>
+    <div class="speed-popover-footer">
+      <span id="popover-schedule-note" class="settings-hint">0 or blank = Unlimited</span>
+      <button type="button" class="btn btn-primary" id="btn-popover-limits-apply" style="padding: 3px 10px; font-size: 11px;">Apply</button>
+    </div>
+  </div>
+
   <!-- Table Header Column Visibility Menu -->
   <div id="column-menu" class="column-menu"></div>
 
-  <!-- Right-Click Context Menu -->
+  <!-- Right-Click Context Menu (Compact Classic µTorrent Nested Submenus) -->
   <div id="context-menu" class="context-menu">
-    <button class="ctx-item" data-action="resume">&#x25B6; Resume</button>
-    <button class="ctx-item" data-action="pause">&#x23F8; Pause</button>
-    <button class="ctx-item" data-action="stop">&#x23F9; Stop</button>
-    <button class="ctx-item" data-action="recheck">&#x21BB; Force Re-check</button>
-    <button class="ctx-item" data-action="sequential">&#x26A1; Toggle Sequential</button>
-    <button class="ctx-item" data-action="set-tag">&#x1F3F7; Set Tag...</button>
+    <button class="ctx-item" data-action="resume"><span class="ctx-icon">&#x25B6;</span><span>Resume</span></button>
+    <button class="ctx-item" data-action="pause"><span class="ctx-icon">&#x23F8;</span><span>Pause</span></button>
+    <button class="ctx-item" data-action="stop"><span class="ctx-icon">&#x23F9;</span><span>Stop</span></button>
+    <button class="ctx-item" data-action="recheck"><span class="ctx-icon">&#x21BB;</span><span>Force Re-check</span></button>
     <div class="ctx-divider"></div>
-    <button class="ctx-item" data-action="queue-top">&#x23EB; Queue: Move to Top</button>
-    <button class="ctx-item" data-action="queue-up">&#x2191; Queue: Move Up</button>
-    <button class="ctx-item" data-action="queue-down">&#x2193; Queue: Move Down</button>
+
+    <div class="ctx-submenu-wrap">
+      <button type="button" class="ctx-item ctx-has-sub" aria-haspopup="true">
+        <span class="ctx-icon">&#x2696;</span><span>Bandwidth Allocation</span><span class="ctx-arrow">&#x25B8;</span>
+      </button>
+      <div class="ctx-submenu">
+        <div class="ctx-sub-header">Priority</div>
+        <button class="ctx-item" data-action="priority-high"><span class="ctx-check" data-prio-check="high"></span><span>High</span></button>
+        <button class="ctx-item" data-action="priority-normal"><span class="ctx-check" data-prio-check="normal"></span><span>Normal</span></button>
+        <button class="ctx-item" data-action="priority-low"><span class="ctx-check" data-prio-check="low"></span><span>Low</span></button>
+        <div class="ctx-divider"></div>
+
+        <div class="ctx-submenu-wrap">
+          <button type="button" class="ctx-item ctx-has-sub" aria-haspopup="true">
+            <span class="ctx-icon">&#x2193;</span><span>Set Download Limit</span><span class="ctx-arrow">&#x25B8;</span>
+          </button>
+          <div class="ctx-submenu" data-ctx-limit-menu="down">
+            <button class="ctx-item" data-action="limit-down" data-kbps="-1"><span class="ctx-check"></span><span>Unlimited</span></button>
+            <button class="ctx-item" data-action="limit-down" data-kbps="256"><span class="ctx-check"></span><span>256 KB/s</span></button>
+            <button class="ctx-item" data-action="limit-down" data-kbps="512"><span class="ctx-check"></span><span>512 KB/s</span></button>
+            <button class="ctx-item" data-action="limit-down" data-kbps="1024"><span class="ctx-check"></span><span>1 MB/s</span></button>
+            <button class="ctx-item" data-action="limit-down" data-kbps="2048"><span class="ctx-check"></span><span>2 MB/s</span></button>
+            <button class="ctx-item" data-action="limit-down" data-kbps="5120"><span class="ctx-check"></span><span>5 MB/s</span></button>
+            <button class="ctx-item" data-action="limit-down" data-kbps="10240"><span class="ctx-check"></span><span>10 MB/s</span></button>
+            <button class="ctx-item" data-action="limit-down" data-kbps="25600"><span class="ctx-check"></span><span>25 MB/s</span></button>
+            <div class="ctx-divider"></div>
+            <button class="ctx-item" data-action="limits"><span>Custom...</span></button>
+          </div>
+        </div>
+
+        <div class="ctx-submenu-wrap">
+          <button type="button" class="ctx-item ctx-has-sub" aria-haspopup="true">
+            <span class="ctx-icon">&#x2191;</span><span>Set Upload Limit</span><span class="ctx-arrow">&#x25B8;</span>
+          </button>
+          <div class="ctx-submenu" data-ctx-limit-menu="up">
+            <button class="ctx-item" data-action="limit-up" data-kbps="-1"><span class="ctx-check"></span><span>Unlimited</span></button>
+            <button class="ctx-item" data-action="limit-up" data-kbps="100"><span class="ctx-check"></span><span>100 KB/s</span></button>
+            <button class="ctx-item" data-action="limit-up" data-kbps="256"><span class="ctx-check"></span><span>256 KB/s</span></button>
+            <button class="ctx-item" data-action="limit-up" data-kbps="512"><span class="ctx-check"></span><span>512 KB/s</span></button>
+            <button class="ctx-item" data-action="limit-up" data-kbps="1024"><span class="ctx-check"></span><span>1 MB/s</span></button>
+            <button class="ctx-item" data-action="limit-up" data-kbps="2048"><span class="ctx-check"></span><span>2 MB/s</span></button>
+            <button class="ctx-item" data-action="limit-up" data-kbps="5120"><span class="ctx-check"></span><span>5 MB/s</span></button>
+            <div class="ctx-divider"></div>
+            <button class="ctx-item" data-action="limits"><span>Custom...</span></button>
+          </div>
+        </div>
+
+        <div class="ctx-divider"></div>
+        <button class="ctx-item" data-action="limits"><span class="ctx-icon">&#x2699;</span><span>Custom Limits...</span></button>
+      </div>
+    </div>
+
+    <div class="ctx-submenu-wrap">
+      <button type="button" class="ctx-item ctx-has-sub" data-ctx-queue-parent="true" aria-haspopup="true">
+        <span class="ctx-icon">&#x21C5;</span><span>Queue</span><span class="ctx-arrow">&#x25B8;</span>
+      </button>
+      <div class="ctx-submenu">
+        <button class="ctx-item" data-action="queue-top"><span>Move to Top</span></button>
+        <button class="ctx-item" data-action="queue-up"><span>Move Up</span></button>
+        <button class="ctx-item" data-action="queue-down"><span>Move Down</span></button>
+        <button class="ctx-item" data-action="queue-bottom"><span>Move to Bottom</span></button>
+      </div>
+    </div>
+
+    <button class="ctx-item" data-action="sequential"><span class="ctx-icon">&#x26A1;</span><span>Toggle Sequential</span></button>
+    <button class="ctx-item" data-action="set-tag"><span class="ctx-icon">&#x1F3F7;</span><span>Set Tag...</span></button>
     <div class="ctx-divider"></div>
-    <button class="ctx-item" data-action="copy-magnet">&#x1F517; Copy Magnet Link</button>
-    <button class="ctx-item" data-action="open-folder">&#x1F4C1; Open Folder</button>
+    <button class="ctx-item" data-action="copy-magnet"><span class="ctx-icon">&#x1F517;</span><span>Copy Magnet Link</span></button>
+    <button class="ctx-item" data-action="open-folder"><span class="ctx-icon">&#x1F4C1;</span><span>Open Folder</span></button>
     <div class="ctx-divider"></div>
-    <button class="ctx-item ctx-danger" data-action="remove">&#x1F5D1; Remove Torrent...</button>
+    <button class="ctx-item ctx-danger" data-action="remove"><span class="ctx-icon">&#x1F5D1;</span><span>Remove Torrent...</span></button>
   </div>
 
   <!-- Add Magnet Modal -->
@@ -408,12 +617,12 @@
         <button class="modal-close" id="modal-magnet-close" aria-label="Close dialog">&times;</button>
       </div>
       <div class="modal-body">
-        <label for="magnet-input">Paste Magnet Link or InfoHash:</label>
+        <label for="magnet-input">Paste Magnet Link(s) or InfoHash(es) — one per line for multiple downloads:</label>
         <textarea id="magnet-input" rows="4" placeholder="magnet:?xt=urn:btih:..."></textarea>
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" id="modal-magnet-cancel">Cancel</button>
-        <button class="btn btn-primary" id="modal-magnet-submit">Add Torrent</button>
+        <button class="btn btn-primary" id="modal-magnet-submit">Add Torrent(s)</button>
       </div>
     </div>
   </div>
@@ -442,35 +651,147 @@
             <label for="add-options-tag"><strong>Tag / Category (optional):</strong></label>
             <input type="text" id="add-options-tag" class="settings-input" list="tag-suggestions" placeholder="e.g. Games, Movies, Linux">
           </div>
-          <div style="display:flex; flex-direction: column; justify-content: flex-end; gap: 6px; padding-bottom: 4px;">
-            <label class="checkbox-label" style="margin-top: 0;">
-              <input type="checkbox" id="add-options-paused">
-              Start Paused
-            </label>
-            <label class="checkbox-label" style="margin-top: 0;">
-              <input type="checkbox" id="add-options-sequential">
-              Sequential Download Mode
-            </label>
+          <div>
+            <label for="add-options-priority"><strong>Download Priority:</strong></label>
+            <select id="add-options-priority" class="settings-input">
+              <option value="high">High (Download first / more slots)</option>
+              <option value="normal" selected>Normal</option>
+              <option value="low">Low (Yield to higher priority)</option>
+            </select>
           </div>
         </div>
 
+        <div class="settings-grid-2" style="margin-bottom: 8px;">
+          <div>
+            <label for="add-options-down-limit"><strong>Max Download (optional):</strong></label>
+            <div class="speed-input-group">
+              <input type="number" id="add-options-down-limit" min="0" step="any" class="settings-input" placeholder="Unlimited">
+              <select id="add-options-down-unit" class="file-priority-select settings-unit-select" aria-label="Max download unit">
+                <option value="mb" selected>MB/s</option>
+                <option value="kb">KB/s</option>
+                <option value="mbps">Mbps</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label for="add-options-up-limit"><strong>Max Upload (optional):</strong></label>
+            <div class="speed-input-group">
+              <input type="number" id="add-options-up-limit" min="0" step="any" class="settings-input" placeholder="Unlimited">
+              <select id="add-options-up-unit" class="file-priority-select settings-unit-select" aria-label="Max upload unit">
+                <option value="mb" selected>MB/s</option>
+                <option value="kb">KB/s</option>
+                <option value="mbps">Mbps</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex; gap: 16px; flex-wrap: wrap; margin-bottom: 8px;">
+          <label class="checkbox-label" style="margin-top: 0;">
+            <input type="checkbox" id="add-options-paused">
+            Start Paused
+          </label>
+          <label class="checkbox-label" style="margin-top: 0;">
+            <input type="checkbox" id="add-options-sequential">
+            Sequential Download Mode
+          </label>
+        </div>
+
+        <div id="add-options-loading" class="add-options-loading" style="display:none;">
+          <span class="add-options-spinner" aria-hidden="true"></span>
+          <span>Fetching file list from peers before downloading (0 bytes saved)...</span>
+        </div>
+
         <div id="add-options-files-section" style="margin-top: 12px; display:none;">
-          <div style="display:flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <strong>Files to Download (<span id="add-options-files-count">0</span>)</strong>
-            <div style="display:flex; gap: 6px;">
+          <div style="display:flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px;">
+            <div>
+              <strong>Files to Download (<span id="add-options-files-count">0</span>)</strong>
+              <span id="add-options-selected-summary" class="settings-hint" style="margin-left: 6px;"></span>
+            </div>
+            <div style="display:flex; gap: 6px; flex-shrink: 0;">
               <button type="button" class="btn" id="btn-add-files-all" style="padding: 2px 8px; font-size: 11px;">All</button>
               <button type="button" class="btn" id="btn-add-files-none" style="padding: 2px 8px; font-size: 11px;">None</button>
             </div>
           </div>
           <div id="add-options-files-list" class="add-files-list"></div>
         </div>
-        <div id="add-options-magnet-note" class="settings-hint" style="display:none; margin-top: 8px;">
-          File tree selection becomes available in the bottom <strong>Files</strong> tab once peer metadata loads.
+        <div id="add-options-magnet-note" class="add-options-note" style="display:none;">
+          <span id="add-options-magnet-note-text">No peers responded yet to preview the file list. You can retry or start downloading anyway (files can still be skipped in the bottom <strong>Files</strong> tab once metadata arrives).</span>
+          <button type="button" class="btn" id="btn-retry-add-preview" style="padding: 2px 8px; font-size: 11px; flex-shrink: 0;">Retry Preview</button>
         </div>
       </div>
       <div class="modal-footer">
         <button class="btn btn-secondary" id="modal-add-options-cancel">Cancel</button>
+        <button class="btn" id="btn-add-all-remaining" style="display:none;">Start All Remaining</button>
         <button class="btn btn-primary" id="modal-add-options-submit">Start Download</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Per-Torrent Speed Limits Modal -->
+  <div id="modal-limits" class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-limits-title">
+    <div class="modal-box" style="width: 470px;">
+      <div class="modal-header">
+        <h3 id="modal-limits-title">Torrent Speed Limits</h3>
+        <button class="modal-close" id="modal-limits-close" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="margin-bottom: 10px;">
+          Limits for <strong id="limits-modal-name">torrent</strong>:
+        </div>
+
+        <div class="limit-field-block">
+          <div class="speed-popover-row">
+            <label for="limits-modal-down"><strong>Download Limit:</strong></label>
+            <div class="speed-input-group">
+              <input type="number" id="limits-modal-down" min="0" step="any" class="settings-input speed-modal-input" placeholder="Unlimited">
+              <select id="limits-modal-down-unit" class="file-priority-select settings-unit-select" aria-label="Torrent download limit unit">
+                <option value="mb" selected>MB/s</option>
+                <option value="kb">KB/s</option>
+                <option value="mbps">Mbps</option>
+              </select>
+            </div>
+          </div>
+          <div class="speed-presets" id="modal-limits-down-presets">
+            <button type="button" class="btn modal-limit-preset" data-target="down" data-kbps="-1">Unlimited</button>
+            <button type="button" class="btn modal-limit-preset" data-target="down" data-kbps="512">512 KB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="down" data-kbps="1024">1 MB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="down" data-kbps="2048">2 MB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="down" data-kbps="5120">5 MB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="down" data-kbps="10240">10 MB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="down" data-kbps="25600">25 MB/s</button>
+          </div>
+        </div>
+
+        <div class="limit-field-block">
+          <div class="speed-popover-row">
+            <label for="limits-modal-up"><strong>Upload Limit:</strong></label>
+            <div class="speed-input-group">
+              <input type="number" id="limits-modal-up" min="0" step="any" class="settings-input speed-modal-input" placeholder="Unlimited">
+              <select id="limits-modal-up-unit" class="file-priority-select settings-unit-select" aria-label="Torrent upload limit unit">
+                <option value="mb" selected>MB/s</option>
+                <option value="kb">KB/s</option>
+                <option value="mbps">Mbps</option>
+              </select>
+            </div>
+          </div>
+          <div class="speed-presets" id="modal-limits-up-presets">
+            <button type="button" class="btn modal-limit-preset" data-target="up" data-kbps="-1">Unlimited</button>
+            <button type="button" class="btn modal-limit-preset" data-target="up" data-kbps="100">100 KB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="up" data-kbps="256">256 KB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="up" data-kbps="512">512 KB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="up" data-kbps="1024">1 MB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="up" data-kbps="2048">2 MB/s</button>
+            <button type="button" class="btn modal-limit-preset" data-target="up" data-kbps="5120">5 MB/s</button>
+          </div>
+        </div>
+
+        <div class="settings-hint" style="margin-top: 8px;">Leave blank or 0 for Unlimited. Supports MB/s, KB/s, or Mbps (internet speed).</div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" id="modal-limits-cancel">Cancel</button>
+        <button class="btn btn-secondary" id="modal-limits-reset">Reset Unlimited</button>
+        <button class="btn btn-primary" id="modal-limits-save">Save Limits</button>
       </div>
     </div>
   </div>
@@ -635,12 +956,26 @@
 
           <div class="settings-grid-3" style="margin-bottom: 12px;">
             <div>
-              <label for="settings-down-speed"><strong>Max Down (KB/s, -1 = ∞):</strong></label>
-              <input type="number" id="settings-down-speed" value="-1" class="settings-input">
+              <label for="settings-down-speed"><strong>Max Download (blank/0 = ∞):</strong></label>
+              <div class="speed-input-group">
+                <input type="number" id="settings-down-speed" min="0" step="any" placeholder="Unlimited" class="settings-input">
+                <select id="settings-down-unit" class="file-priority-select settings-unit-select" aria-label="Settings max download unit">
+                  <option value="mb" selected>MB/s</option>
+                  <option value="kb">KB/s</option>
+                  <option value="mbps">Mbps</option>
+                </select>
+              </div>
             </div>
             <div>
-              <label for="settings-up-speed"><strong>Max Up (KB/s, -1 = ∞):</strong></label>
-              <input type="number" id="settings-up-speed" value="-1" class="settings-input">
+              <label for="settings-up-speed"><strong>Max Upload (blank/0 = ∞):</strong></label>
+              <div class="speed-input-group">
+                <input type="number" id="settings-up-speed" min="0" step="any" placeholder="Unlimited" class="settings-input">
+                <select id="settings-up-unit" class="file-priority-select settings-unit-select" aria-label="Settings max upload unit">
+                  <option value="mb" selected>MB/s</option>
+                  <option value="kb">KB/s</option>
+                  <option value="mbps">Mbps</option>
+                </select>
+              </div>
             </div>
             <div>
               <label for="settings-max-conns"><strong>Max Peers (10–500):</strong></label>

@@ -1,18 +1,20 @@
-// Column Definitions
+// Column Definitions (Classic µTorrent default layout: #, Name, Size, Status bar, Down, Up, ETA, Peers)
 const COLUMNS_DEF = {
-  name: { label: "Name", width: "28%", defaultVisible: true },
+  queuePos: { label: "#", width: "4%", defaultVisible: true },
+  name: { label: "Name", width: "25%", defaultVisible: true },
   size: { label: "Size", width: "8%", defaultVisible: true },
   remaining: { label: "Remaining", width: "8%", defaultVisible: false },
-  progress: { label: "Progress", width: "16%", defaultVisible: true },
-  status: { label: "Status", width: "11%", defaultVisible: true },
-  downloadSpeed: { label: "Down", width: "9%", defaultVisible: true },
-  uploadSpeed: { label: "Up", width: "9%", defaultVisible: true },
-  numPeers: { label: "Peers", width: "5%", defaultVisible: true },
-  eta: { label: "ETA", width: "6%", defaultVisible: true },
+  status: { label: "Status", width: "20%", defaultVisible: true },
+  priority: { label: "Priority", width: "7%", defaultVisible: true },
+  progress: { label: "Progress", width: "14%", defaultVisible: false },
+  downloadSpeed: { label: "Down Speed", width: "9%", defaultVisible: true },
+  uploadSpeed: { label: "Up Speed", width: "9%", defaultVisible: true },
+  eta: { label: "ETA", width: "8%", defaultVisible: true },
+  numPeers: { label: "Peers", width: "10%", defaultVisible: true },
   ratio: { label: "Ratio", width: "6%", defaultVisible: false },
+  limits: { label: "Limits", width: "11%", defaultVisible: false },
   availability: { label: "Avail.", width: "6%", defaultVisible: false },
   tag: { label: "Tag", width: "8%", defaultVisible: false },
-  queuePos: { label: "#", width: "4%", defaultVisible: false },
   addedAt: { label: "Added", width: "11%", defaultVisible: false },
   completedAt: { label: "Completed", width: "11%", defaultVisible: false },
   tracker: { label: "Tracker", width: "12%", defaultVisible: false }
@@ -64,8 +66,18 @@ const systemThemeMedia = window.matchMedia ? window.matchMedia("(prefers-color-s
 let uiPrefs = loadLocalUiPrefs();
 let serverSettings = { showAddDialog: true, downloadDir: "" };
 let pendingAddSource = null;
+let pendingAddQueue = [];
+let pendingAddTotal = 0;
 let tagModalHashes = [];
 let pendingDeleteHashes = [];
+let limitsModalHashes = [];
+let effectiveLimits = {
+  maxDownloadSpeed: -1,
+  maxUploadSpeed: -1,
+  activeDownloadLimit: -1,
+  activeUploadLimit: -1,
+  schedulerActive: false
+};
 let draftColumnsConfig = [];
 
 function resolveEffectiveTheme(themePref) {
@@ -112,6 +124,7 @@ function loadLocalUiPrefs() {
   const defaults = {
     theme: "system",
     themeCustomized: false,
+    uiLayoutVersion: 3,
     density: "comfortable",
     speedUnit: "bytes",
     showSidebar: true,
@@ -129,7 +142,9 @@ function loadLocalUiPrefs() {
         migrated.theme = !parsed.theme || parsed.theme === "dark" ? "system" : parsed.theme;
         migrated.themeCustomized = Boolean(parsed.theme && parsed.theme !== "dark");
       }
-      return { ...migrated, columns: normalizeColumnsConfig(parsed.columns) };
+      const cols = parsed.uiLayoutVersion >= 3 ? normalizeColumnsConfig(parsed.columns) : getDefaultColumnsConfig();
+      migrated.uiLayoutVersion = 3;
+      return { ...migrated, columns: cols };
     }
   } catch {}
   return defaults;
@@ -181,6 +196,10 @@ function applyUiPrefs(prefs = {}) {
     detailsToggleBtn.classList.toggle("active", showDetails);
     detailsToggleBtn.setAttribute("aria-pressed", String(showDetails));
   }
+  const menuCheckSidebarEl = document.getElementById("menu-check-sidebar");
+  const menuCheckDetailsEl = document.getElementById("menu-check-details");
+  if (menuCheckSidebarEl) menuCheckSidebarEl.textContent = showSidebar ? "\u2713" : "";
+  if (menuCheckDetailsEl) menuCheckDetailsEl.textContent = showDetails ? "\u2713" : "";
 
   const modalOpen = document.getElementById("modal-settings")?.classList.contains("active");
   const selectVal = document.getElementById("ui-theme")?.value;
@@ -188,6 +207,10 @@ function applyUiPrefs(prefs = {}) {
 
   if (showDetails && activeTab === "speed") {
     requestAnimationFrame(() => renderSpeedChart());
+  }
+  if (showDetails && activeTab === "general" && typeof torrents !== "undefined") {
+    const primary = torrents.find((t) => t.infoHash === selectedHash) || getSelectedTorrentsList()[0] || null;
+    requestAnimationFrame(() => drawInfoPieceBars(primary));
   }
 }
 
@@ -202,6 +225,9 @@ const btnPause = document.getElementById("btn-pause");
 const btnStop = document.getElementById("btn-stop");
 const btnRecheck = document.getElementById("btn-recheck");
 const btnDelete = document.getElementById("btn-delete");
+const btnQueueUp = document.getElementById("btn-queue-up");
+const btnQueueDown = document.getElementById("btn-queue-down");
+const toolbarTorrentPriority = document.getElementById("toolbar-torrent-priority");
 const btnSequential = document.getElementById("btn-sequential");
 const btnOpenFolder = document.getElementById("btn-open-folder");
 const btnOpenDownloads = document.getElementById("btn-open-downloads");
@@ -247,6 +273,12 @@ const detailRatio = document.getElementById("detail-ratio");
 const detailEta = document.getElementById("detail-eta");
 const detailAdded = document.getElementById("detail-added");
 const detailCompleted = document.getElementById("detail-completed");
+const detailLimits = document.getElementById("detail-limits");
+const btnEditDetailLimits = document.getElementById("btn-edit-detail-limits");
+const infoDownloadedCanvas = document.getElementById("info-downloaded-canvas");
+const infoDownloadedPct = document.getElementById("info-downloaded-pct");
+const infoAvailabilityCanvas = document.getElementById("info-availability-canvas");
+const infoAvailabilityVal = document.getElementById("info-availability-val");
 const filesCount = document.getElementById("files-count");
 const filesTableHead = document.getElementById("files-table-head");
 const filesList = document.getElementById("files-list");
@@ -309,13 +341,29 @@ function formatEta(seconds) {
 }
 
 function formatStatusLabel(t) {
+  const pctText = `${Number(t.progress ?? 0).toFixed(1)}%`;
   if (t.status === "checking") {
-    return t.verifyProgress > 0 ? `Checking (${t.verifyProgress}%)` : "Checking";
+    return t.verifyProgress > 0 ? `Checking ${t.verifyProgress}%` : "Checking";
   }
-  if (t.status === "queued" && t.queuePosition) {
-    return `Queued (#${t.queuePosition})`;
+  if (t.status === "downloading") {
+    return `Downloading ${pctText}`;
   }
-  return t.status;
+  if (t.status === "seeding") {
+    return "Seeding";
+  }
+  if (t.status === "queued") {
+    return t.progress > 0 ? `Queued ${pctText}` : "Queued 0.0%";
+  }
+  if (t.status === "paused") {
+    return t.progress > 0 ? `Paused ${pctText}` : "Paused";
+  }
+  if (t.status === "stopped") {
+    return t.progress > 0 ? `Stopped ${pctText}` : "Stopped";
+  }
+  if (t.status === "connecting") {
+    return "Connecting...";
+  }
+  return t.status || "Unknown";
 }
 
 function formatTimestamp(ms) {
@@ -568,8 +616,12 @@ function setupWebSocket() {
       if (data.type === "logs-init") {
         setDevLogsState(data, data.logs || []);
         if (data.updateState) applyUpdateState(data.updateState);
+        if (data.limits) applyGlobalLimitsState(data.limits);
       } else if (data.type === "update") {
         torrents = data.torrents;
+        if (data.limits) {
+          applyGlobalLimitsState(data.limits);
+        }
         if (typeof data.schedulerActive === "boolean") {
           updateSchedulerIndicator(data.schedulerActive);
         }
@@ -663,6 +715,13 @@ async function fetchInitialSettings() {
       const data = await res.json();
       serverSettings = data;
       if (data.ui) applyUiPrefs(data.ui);
+      applyGlobalLimitsState({
+        maxDownloadSpeed: data.maxDownloadSpeed ?? -1,
+        maxUploadSpeed: data.maxUploadSpeed ?? -1,
+        activeDownloadLimit: data.schedulerActive ? (data.scheduler?.altDownloadSpeed ?? -1) : (data.maxDownloadSpeed ?? -1),
+        activeUploadLimit: data.schedulerActive ? (data.scheduler?.altUploadSpeed ?? -1) : (data.maxUploadSpeed ?? -1),
+        schedulerActive: Boolean(data.schedulerActive)
+      });
       updateSchedulerIndicator(Boolean(data.schedulerActive));
       updateOnCompleteIndicator(data.onCompleteAction || "none");
       renderTableHeader();
@@ -709,7 +768,11 @@ function getFilteredTorrents() {
   });
 
   const dir = sortDir === "asc" ? 1 : -1;
+  const torrentPrioRank = { high: 3, normal: 2, low: 1 };
   return filtered.sort((a, b) => {
+    if (sortKey === "priority") {
+      return ((torrentPrioRank[a.priority] || 2) - (torrentPrioRank[b.priority] || 2)) * dir;
+    }
     if (sortKey === "name" || sortKey === "status" || sortKey === "tag" || sortKey === "tracker") {
       const ka = sortKey === "tracker" ? a.primaryTracker : a[sortKey];
       const kb = sortKey === "tracker" ? b.primaryTracker : b[sortKey];
@@ -779,7 +842,22 @@ function renderTorrentCell(t, colId) {
     }
     case "status": {
       const statusText = formatStatusLabel(t);
-      return `<td><span class="status-pill status-${t.status}">${escapeHtml(statusText)}</span></td>`;
+      const fillPct = t.status === "checking" && t.verifyProgress > 0
+        ? t.verifyProgress
+        : t.status === "seeding"
+          ? 100
+          : Math.max(0, Math.min(100, Number(t.progress ?? 0)));
+      return `<td class="cell-status-bar">
+        <div class="ut-status-bar status-${t.status}">
+          <div class="ut-status-fill" style="width: ${fillPct}%"></div>
+          <span class="ut-status-label">${escapeHtml(statusText)}</span>
+        </div>
+      </td>`;
+    }
+    case "priority": {
+      const prio = ["high", "low"].includes(t.priority) ? t.priority : "normal";
+      const label = prio.charAt(0).toUpperCase() + prio.slice(1);
+      return `<td><span class="prio-badge prio-${prio}">${label}</span></td>`;
     }
     case "downloadSpeed":
       return `<td>${formatSpeed(t.downloadSpeed)}</td>`;
@@ -804,6 +882,11 @@ function renderTorrentCell(t, colId) {
     }
     case "ratio":
       return `<td>${(t.ratio ?? 0).toFixed(2)}</td>`;
+    case "limits": {
+      const d = t.downloadLimit > 0 ? formatLimitKbps(t.downloadLimit) : "\u221E";
+      const u = t.uploadLimit > 0 ? formatLimitKbps(t.uploadLimit) : "\u221E";
+      return `<td>${d} / ${u}</td>`;
+    }
     case "availability": {
       const h = getHealthInfo(t);
       const val = typeof t.availability === "number" ? t.availability.toFixed(2) : "-";
@@ -812,7 +895,7 @@ function renderTorrentCell(t, colId) {
     case "tag":
       return `<td>${t.tag ? `<span class="tag-chip">${escapeHtml(t.tag)}</span>` : "-"}</td>`;
     case "queuePos":
-      return `<td>${t.queuePosition ? `#${t.queuePosition}` : "-"}</td>`;
+      return `<td>${t.queuePosition ? t.queuePosition : ""}</td>`;
     case "addedAt":
       return `<td>${escapeHtml(formatTimestamp(t.addedAt))}</td>`;
     case "completedAt":
@@ -881,6 +964,17 @@ function render() {
   if (btnStop) btnStop.disabled = selectedList.length === 0 || !anyStoppable;
   btnRecheck.disabled = selectedList.length === 0 || !anyRecheckable;
   btnDelete.disabled = selectedList.length === 0;
+  const canMoveQueue = selectedList.some((t) => t.status === "queued");
+  if (btnQueueUp) btnQueueUp.disabled = !canMoveQueue;
+  if (btnQueueDown) btnQueueDown.disabled = !canMoveQueue;
+  if (toolbarTorrentPriority) {
+    toolbarTorrentPriority.disabled = selectedList.length === 0;
+    if (primary) {
+      toolbarTorrentPriority.value = ["high", "low"].includes(primary.priority) ? primary.priority : "normal";
+    } else {
+      toolbarTorrentPriority.value = "normal";
+    }
+  }
   btnOpenFolder.disabled = !primary;
 
   if (selectedList.length > 0 && primary) {
@@ -901,6 +995,8 @@ function render() {
 
 function updateCounts() {
   document.getElementById("count-all").textContent = torrents.length;
+  const treeTorrentsCount = document.getElementById("count-torrents-tree");
+  if (treeTorrentsCount) treeTorrentsCount.textContent = torrents.length;
   document.getElementById("count-downloading").textContent = torrents.filter((t) => t.status === "downloading").length;
   document.getElementById("count-checking").textContent = torrents.filter((t) => t.status === "checking").length;
   document.getElementById("count-queued").textContent = torrents.filter((t) => t.status === "queued").length;
@@ -922,6 +1018,8 @@ function updateCounts() {
     activeTag = "";
     syncSidebarHighlights();
   }
+  const treeTagsCount = document.getElementById("count-tags-tree");
+  if (treeTagsCount) treeTagsCount.textContent = tagCounts.size;
   if (sidebarTagsSection && sidebarTagsList) {
     if (tagCounts.size === 0) {
       sidebarTagsSection.style.display = "none";
@@ -946,11 +1044,81 @@ function updateCounts() {
   }
 }
 
+function formatLimitKbps(kbps) {
+  const num = Number(kbps);
+  if (!Number.isFinite(num) || num <= 0) return "\u221E";
+  if (num >= 1024) {
+    const mb = num / 1024;
+    return Number.isInteger(mb) ? `${mb} MB/s` : `${mb.toFixed(1)} MB/s`;
+  }
+  return `${Math.round(num)} KB/s`;
+}
+
+function readLimitInputKbps(inputEl, unitEl) {
+  if (!inputEl) return -1;
+  const raw = String(inputEl.value || "").trim();
+  if (!raw) return -1;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return -1;
+  const unit = unitEl?.value || "kb";
+  const mult = unit === "mb" ? 1024 : unit === "mbps" ? 125 : 1;
+  return Math.max(1, Math.round(num * mult));
+}
+
+function setLimitFieldFromKbps(kbps, inputEl, unitEl, defaultUnit = "mb") {
+  if (!inputEl) return;
+  const num = Number(kbps);
+  if (!Number.isFinite(num) || num <= 0) {
+    inputEl.value = "";
+    if (unitEl) unitEl.value = defaultUnit;
+    return;
+  }
+  if (!unitEl) {
+    inputEl.value = Math.round(num);
+    return;
+  }
+  if (num >= 1024 && num % 1024 === 0) {
+    inputEl.value = num / 1024;
+    unitEl.value = "mb";
+  } else if (num >= 125 && num % 125 === 0 && num !== 250 && num !== 500) {
+    inputEl.value = num / 125;
+    unitEl.value = "mbps";
+  } else if (num >= 1024 && (num * 4) % 1024 === 0) {
+    inputEl.value = Number((num / 1024).toFixed(2));
+    unitEl.value = "mb";
+  } else {
+    inputEl.value = Math.round(num);
+    unitEl.value = "kb";
+  }
+}
+
+function applyGlobalLimitsState(limits) {
+  if (!limits || typeof limits !== "object") return;
+  effectiveLimits = {
+    maxDownloadSpeed: Number.isFinite(Number(limits.maxDownloadSpeed)) ? Number(limits.maxDownloadSpeed) : -1,
+    maxUploadSpeed: Number.isFinite(Number(limits.maxUploadSpeed)) ? Number(limits.maxUploadSpeed) : -1,
+    activeDownloadLimit: Number.isFinite(Number(limits.activeDownloadLimit)) ? Number(limits.activeDownloadLimit) : -1,
+    activeUploadLimit: Number.isFinite(Number(limits.activeUploadLimit)) ? Number(limits.activeUploadLimit) : -1,
+    schedulerActive: Boolean(limits.schedulerActive)
+  };
+  updateGlobalSpeeds();
+}
+
 function updateGlobalSpeeds() {
   const downTotal = torrents.reduce((acc, t) => acc + (t.downloadSpeed || 0), 0);
   const upTotal = torrents.reduce((acc, t) => acc + (t.uploadSpeed || 0), 0);
   document.getElementById("status-total-down").textContent = formatSpeed(downTotal);
   document.getElementById("status-total-up").textContent = formatSpeed(upTotal);
+  const downCapEl = document.getElementById("status-down-cap");
+  const upCapEl = document.getElementById("status-up-cap");
+  const dLim = effectiveLimits.activeDownloadLimit;
+  const uLim = effectiveLimits.activeUploadLimit;
+  if (downCapEl) {
+    downCapEl.textContent = dLim > 0 ? `[Max ${formatLimitKbps(dLim)}]` : "";
+  }
+  if (upCapEl) {
+    upCapEl.textContent = uLim > 0 ? `[Max ${formatLimitKbps(uLim)}]` : "";
+  }
 }
 
 function sortDetailsRows(rows, state, getSortVal) {
@@ -1003,8 +1171,97 @@ bindDetailsTableSort(filesTableHead, detailsSortState.files, ["length", "pieces"
 bindDetailsTableSort(peersTableHead, detailsSortState.peers, ["downloadSpeed", "uploadSpeed"]);
 bindDetailsTableSort(trackersTableHead, detailsSortState.trackers, []);
 
+function drawStripCanvas(canvas, values, { emptyColor, fullColor, partialColor }) {
+  if (!canvas || !canvas.parentElement) return;
+  const w = Math.max(80, Math.floor(canvas.parentElement.clientWidth));
+  const h = Math.max(10, Math.floor(canvas.parentElement.clientHeight));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = emptyColor;
+  ctx.fillRect(0, 0, w, h);
+
+  if (!Array.isArray(values) || values.length === 0) return;
+
+  const count = values.length;
+  for (let x = 0; x < w; x += 1) {
+    const startIdx = Math.floor((x / w) * count);
+    const endIdx = Math.max(startIdx + 1, Math.floor(((x + 1) / w) * count));
+    let hasFull = false;
+    let hasPartial = false;
+    for (let i = startIdx; i < endIdx && i < count; i += 1) {
+      if (values[i] >= 2) {
+        hasFull = true;
+        break;
+      }
+      if (values[i] === 1) hasPartial = true;
+    }
+    if (hasFull) {
+      ctx.fillStyle = fullColor;
+      ctx.fillRect(x, 0, 1, h);
+    } else if (hasPartial) {
+      ctx.fillStyle = partialColor;
+      ctx.fillRect(x, 0, 1, h);
+    }
+  }
+}
+
+function drawInfoPieceBars(t) {
+  const styles = getComputedStyle(document.documentElement);
+  const emptyColor = styles.getPropertyValue("--bg-primary").trim() || "#18191c";
+  const fullColor = styles.getPropertyValue("--accent-green").trim() || "#2ecc71";
+  const partialColor = styles.getPropertyValue("--accent-yellow").trim() || "#f1c40f";
+  const availColor = styles.getPropertyValue("--accent-blue").trim() || "#3498db";
+
+  if (!t) {
+    if (infoDownloadedPct) infoDownloadedPct.textContent = "0.0 %";
+    if (infoAvailabilityVal) infoAvailabilityVal.textContent = "0.000";
+    drawStripCanvas(infoDownloadedCanvas, [], { emptyColor, fullColor, partialColor });
+    drawStripCanvas(infoAvailabilityCanvas, [], { emptyColor, fullColor: availColor, partialColor });
+    return;
+  }
+
+  const pct = Number(t.progress ?? 0);
+  if (infoDownloadedPct) infoDownloadedPct.textContent = `${pct.toFixed(1)} %`;
+
+  const availNum = typeof t.availability === "number"
+    ? t.availability
+    : t.status === "seeding" || pct >= 100
+      ? 1
+      : 0;
+  if (infoAvailabilityVal) infoAvailabilityVal.textContent = availNum.toFixed(3);
+
+  let pieceStates = Array.isArray(t.pieceMap) && t.pieceMap.length > 0 ? t.pieceMap : null;
+  if (!pieceStates && pct > 0) {
+    const filledSlots = Math.round((pct / 100) * 100);
+    pieceStates = Array.from({ length: 100 }, (_, i) => (i < filledSlots ? 2 : 0));
+  }
+  drawStripCanvas(infoDownloadedCanvas, pieceStates || [], { emptyColor, fullColor, partialColor });
+
+  // Availability bar combines local verified pieces + swarm availability fraction
+  const availFraction = Math.max(0, Math.min(1, availNum));
+  let availStates = [];
+  if (pieceStates) {
+    const availSlots = Math.round(availFraction * pieceStates.length);
+    availStates = pieceStates.map((val, idx) => {
+      if (val >= 2 || availNum >= 1) return 2;
+      return idx < availSlots ? 1 : 0;
+    });
+  } else if (availFraction > 0) {
+    const filledSlots = Math.round(availFraction * 100);
+    availStates = Array.from({ length: 100 }, (_, i) => (i < filledSlots ? 2 : 0));
+  }
+  drawStripCanvas(infoAvailabilityCanvas, availStates, { emptyColor, fullColor, partialColor: availColor });
+}
+
 function renderDetails(t) {
   if (!t) {
+    drawInfoPieceBars(null);
     detailName.textContent = "-";
     detailStatus.textContent = "-";
     if (detailAvailability) detailAvailability.innerHTML = "-";
@@ -1019,6 +1276,8 @@ function renderDetails(t) {
     detailEta.textContent = "-";
     if (detailAdded) detailAdded.textContent = "-";
     if (detailCompleted) detailCompleted.textContent = "-";
+    if (detailLimits) detailLimits.textContent = "-";
+    if (btnEditDetailLimits) btnEditDetailLimits.style.display = "none";
     filesCount.textContent = "0";
     filesList.dataset.structKey = "";
     filesList.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">No torrent selected</td></tr>`;
@@ -1046,6 +1305,7 @@ function renderDetails(t) {
   if (uiPrefs.showDetailsPanel === false) return;
 
   if (activeTab === "general") {
+    drawInfoPieceBars(t);
     detailName.textContent = t.name;
     detailStatus.textContent = formatStatusLabel(t);
     if (detailAvailability) {
@@ -1065,6 +1325,12 @@ function renderDetails(t) {
     detailEta.textContent = formatEta(t.eta);
     if (detailAdded) detailAdded.textContent = formatTimestamp(t.addedAt);
     if (detailCompleted) detailCompleted.textContent = formatTimestamp(t.completedAt);
+    if (detailLimits) {
+      const dLabel = t.downloadLimit > 0 ? formatLimitKbps(t.downloadLimit) : "\u221E";
+      const uLabel = t.uploadLimit > 0 ? formatLimitKbps(t.uploadLimit) : "\u221E";
+      detailLimits.textContent = `${dLabel} / ${uLabel}`;
+    }
+    if (btnEditDetailLimits) btnEditDetailLimits.style.display = "inline-flex";
     return;
   }
 
@@ -1075,7 +1341,7 @@ function renderDetails(t) {
       filesList.innerHTML = `<tr><td colspan="6" style="text-align:center; color: var(--text-muted);">Fetching file tree metadata...</td></tr>`;
       return;
     }
-    const prioRank = { high: 2, normal: 1, skip: 0 };
+    const prioRank = { high: 3, normal: 2, low: 1, skip: 0 };
     const sortedFiles = sortDetailsRows(files, detailsSortState.files, (f, key) => {
       if (key === "priority") return prioRank[f.priority || (f.selected === false ? "skip" : "normal")] ?? 1;
       if (key === "name") return f.name || "";
@@ -1121,6 +1387,7 @@ function renderDetails(t) {
                 <select class="file-priority-select file-priority-${prio}" data-index="${f.index}" title="File download priority">
                   <option value="high"${prio === "high" ? " selected" : ""}>High</option>
                   <option value="normal"${prio === "normal" ? " selected" : ""}>Normal</option>
+                  <option value="low"${prio === "low" ? " selected" : ""}>Low</option>
                   <option value="skip"${prio === "skip" ? " selected" : ""}>Skip</option>
                 </select>
               </td>
@@ -1607,20 +1874,73 @@ torrentList.addEventListener("contextmenu", (e) => {
   const ctxStopBtn = contextMenu.querySelector('[data-action="stop"]');
   if (ctxStopBtn) ctxStopBtn.disabled = !canStop;
   contextMenu.querySelector('[data-action="recheck"]').disabled = !canRecheck;
-  contextMenu.querySelector('[data-action="queue-top"]').disabled = !canMoveQueue;
-  contextMenu.querySelector('[data-action="queue-up"]').disabled = !canMoveQueue;
-  contextMenu.querySelector('[data-action="queue-down"]').disabled = !canMoveQueue;
+  const queueParent = contextMenu.querySelector('[data-ctx-queue-parent="true"]');
+  if (queueParent) queueParent.disabled = !canMoveQueue;
+  ["queue-top", "queue-up", "queue-down", "queue-bottom"].forEach((act) => {
+    const el = contextMenu.querySelector(`[data-action="${act}"]`);
+    if (el) el.disabled = !canMoveQueue;
+  });
 
-  const x = Math.min(e.clientX, window.innerWidth - 205);
-  const y = Math.min(e.clientY, window.innerHeight - 360);
+  const activePrio = selectedList.length === 1
+    ? (["high", "low"].includes(primary.priority) ? primary.priority : "normal")
+    : null;
+  contextMenu.querySelectorAll("[data-prio-check]").forEach((el) => {
+    el.textContent = activePrio && el.dataset.prioCheck === activePrio ? "\u2713" : "";
+  });
+
+  const curDownLim = selectedList.length === 1 ? (primary.downloadLimit > 0 ? primary.downloadLimit : -1) : null;
+  const curUpLim = selectedList.length === 1 ? (primary.uploadLimit > 0 ? primary.uploadLimit : -1) : null;
+  contextMenu.querySelectorAll('[data-ctx-limit-menu="down"] .ctx-item[data-kbps]').forEach((btn) => {
+    const checkEl = btn.querySelector(".ctx-check");
+    if (checkEl) checkEl.textContent = curDownLim !== null && parseInt(btn.dataset.kbps, 10) === curDownLim ? "\u2713" : "";
+  });
+  contextMenu.querySelectorAll('[data-ctx-limit-menu="up"] .ctx-item[data-kbps]').forEach((btn) => {
+    const checkEl = btn.querySelector(".ctx-check");
+    if (checkEl) checkEl.textContent = curUpLim !== null && parseInt(btn.dataset.kbps, 10) === curUpLim ? "\u2713" : "";
+  });
+
+  contextMenu.querySelectorAll(".ctx-submenu-wrap.open").forEach((w) => w.classList.remove("open"));
+  contextMenu.querySelectorAll(".ctx-submenu").forEach((sub) => {
+    sub.classList.remove("flip-left", "flip-up");
+  });
+
+  contextMenu.style.left = "0px";
+  contextMenu.style.top = "0px";
+  contextMenu.classList.add("active");
+  const menuRect = contextMenu.getBoundingClientRect();
+  const x = Math.max(4, Math.min(e.clientX, window.innerWidth - menuRect.width - 6));
+  const y = Math.max(4, Math.min(e.clientY, window.innerHeight - menuRect.height - 6));
   contextMenu.style.left = `${x}px`;
   contextMenu.style.top = `${y}px`;
-  contextMenu.classList.add("active");
+});
+
+function positionContextSubmenu(wrapEl) {
+  const sub = wrapEl?.querySelector(":scope > .ctx-submenu");
+  if (!sub) return;
+  sub.classList.remove("flip-left", "flip-up");
+  const parentRect = wrapEl.getBoundingClientRect();
+  const prevDisplay = sub.style.display;
+  sub.style.display = "block";
+  const subRect = sub.getBoundingClientRect();
+  sub.style.display = prevDisplay;
+  if (parentRect.right + subRect.width + 8 > window.innerWidth) {
+    sub.classList.add("flip-left");
+  }
+  if (parentRect.top + subRect.height + 8 > window.innerHeight) {
+    sub.classList.add("flip-up");
+  }
+}
+
+contextMenu.addEventListener("mouseover", (e) => {
+  const wrap = e.target.closest(".ctx-submenu-wrap");
+  if (!wrap) return;
+  positionContextSubmenu(wrap);
 });
 
 window.addEventListener("click", (e) => {
   if (!e.target.closest("#context-menu")) {
     contextMenu.classList.remove("active");
+    contextMenu.querySelectorAll(".ctx-submenu-wrap.open").forEach((w) => w.classList.remove("open"));
   }
   if (columnMenu && !e.target.closest("#column-menu")) {
     columnMenu.classList.remove("active");
@@ -1633,6 +1953,16 @@ async function runBulkAction(hashes, fn) {
 }
 
 contextMenu.addEventListener("click", async (e) => {
+  const subTrigger = e.target.closest(".ctx-has-sub");
+  if (subTrigger) {
+    e.stopPropagation();
+    const wrap = subTrigger.closest(".ctx-submenu-wrap");
+    if (!wrap || subTrigger.disabled) return;
+    positionContextSubmenu(wrap);
+    wrap.classList.toggle("open");
+    return;
+  }
+
   const item = e.target.closest(".ctx-item");
   if (!item || item.disabled) return;
   const selectedList = getSelectedTorrentsList();
@@ -1640,6 +1970,7 @@ contextMenu.addEventListener("click", async (e) => {
   const primary = torrents.find((t) => t.infoHash === selectedHash) || selectedList[0];
   const action = item.dataset.action;
   contextMenu.classList.remove("active");
+  contextMenu.querySelectorAll(".ctx-submenu-wrap.open").forEach((w) => w.classList.remove("open"));
 
   if (action === "resume") {
     const targets = selectedList.filter((t) => t.status === "paused" || t.status === "stopped" || t.status === "queued").map((t) => t.infoHash);
@@ -1659,8 +1990,27 @@ contextMenu.addEventListener("click", async (e) => {
     flashStatus("Verifying torrent files...");
   } else if (action === "sequential") {
     btnSequential.click();
+  } else if (action === "limits") {
+    openLimitsModal(selectedList.map((t) => t.infoHash));
+  } else if (action === "limit-down" || action === "limit-up") {
+    const kbps = parseInt(item.dataset.kbps, 10);
+    const body = action === "limit-down" ? { downloadLimit: kbps } : { uploadLimit: kbps };
+    await runBulkAction(
+      selectedList.map((t) => t.infoHash),
+      (h) =>
+        fetch(`/api/torrents/${h}/limits`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        })
+    );
+    const label = kbps > 0 ? formatLimitKbps(kbps) : "Unlimited";
+    flashStatus(`${action === "limit-down" ? "Download" : "Upload"} limit set to ${label}`);
   } else if (action === "set-tag") {
     openTagModal(selectedList.map((t) => t.infoHash));
+  } else if (action.startsWith("priority-")) {
+    const prio = action.replace("priority-", "");
+    await setSelectedTorrentsPriority(prio);
   } else if (action.startsWith("queue-")) {
     const dir = action.replace("queue-", "");
     await fetch(`/api/torrents/${primary.infoHash}/queue`, {
@@ -1734,6 +2084,10 @@ window.addEventListener("resize", () => {
     detailsEl.style.height = `${clampDetailsHeight(uiPrefs.detailsHeight)}px`;
   }
   if (activeTab === "speed") renderSpeedChart();
+  if (activeTab === "general") {
+    const primary = torrents.find((t) => t.infoHash === selectedHash) || getSelectedTorrentsList()[0] || null;
+    drawInfoPieceBars(primary);
+  }
 });
 
 // File Priority Selector (High / Normal / Skip)
@@ -1818,10 +2172,161 @@ if (btnStopAll) {
   });
 }
 
-btnResumeAll.addEventListener("click", async () => {
-  await fetch("/api/resume-all", { method: "POST" });
-  flashStatus("Resumed all torrents");
+if (btnResumeAll) {
+  btnResumeAll.addEventListener("click", async () => {
+    await fetch("/api/resume-all", { method: "POST" });
+    flashStatus("Resumed all torrents");
+    fetchTorrents();
+  });
+}
+
+async function moveSelectedQueue(direction) {
+  const selectedList = getSelectedTorrentsList();
+  const primary = torrents.find((t) => t.infoHash === selectedHash) || selectedList[0];
+  if (!primary) return;
+  await fetch(`/api/torrents/${primary.infoHash}/queue`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ direction })
+  });
   fetchTorrents();
+}
+
+if (btnQueueUp) {
+  btnQueueUp.addEventListener("click", () => moveSelectedQueue("up"));
+}
+if (btnQueueDown) {
+  btnQueueDown.addEventListener("click", () => moveSelectedQueue("down"));
+}
+
+async function setSelectedTorrentsPriority(priority) {
+  const selectedList = getSelectedTorrentsList();
+  if (selectedList.length === 0) return;
+  await runBulkAction(
+    selectedList.map((t) => t.infoHash),
+    (h) =>
+      fetch(`/api/torrents/${h}/priority`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ priority })
+      })
+  );
+  flashStatus(`Download priority set to ${priority} (${selectedList.length})`);
+}
+
+if (toolbarTorrentPriority) {
+  toolbarTorrentPriority.addEventListener("change", async (e) => {
+    await setSelectedTorrentsPriority(e.target.value);
+  });
+}
+
+const btnCollapseDetails = document.getElementById("btn-collapse-details");
+if (btnCollapseDetails && btnToggleDetails) {
+  btnCollapseDetails.addEventListener("click", () => {
+    btnToggleDetails.click();
+  });
+}
+
+// Expandable Sidebar Tree Groups (Torrents / Tags)
+function bindTreeToggle(btnId, groupId) {
+  const btn = document.getElementById(btnId);
+  const group = document.getElementById(groupId);
+  if (!btn || !group) return;
+  btn.addEventListener("click", () => {
+    const collapsed = group.classList.toggle("collapsed");
+    btn.setAttribute("aria-expanded", String(!collapsed));
+    const caret = btn.querySelector(".tree-caret");
+    if (caret) caret.textContent = collapsed ? "\u25B8" : "\u25BE";
+  });
+}
+bindTreeToggle("btn-tree-torrents", "sidebar-torrents-group");
+bindTreeToggle("btn-tree-tags", "sidebar-tags-section");
+
+// Classic Desktop Menu Bar (File / Options / Help)
+function closeMenubarMenus() {
+  document.querySelectorAll("#menubar .menu-item-wrap.open").forEach((wrap) => {
+    wrap.classList.remove("open");
+    const trigger = wrap.querySelector(".menu-trigger");
+    if (trigger) trigger.setAttribute("aria-expanded", "false");
+  });
+}
+
+const menubarEl = document.getElementById("menubar");
+if (menubarEl) {
+  menubarEl.addEventListener("click", (e) => {
+    const trigger = e.target.closest(".menu-trigger");
+    if (trigger) {
+      e.stopPropagation();
+      const wrap = trigger.closest(".menu-item-wrap");
+      const wasOpen = wrap.classList.contains("open");
+      closeMenubarMenus();
+      if (!wasOpen) {
+        wrap.classList.add("open");
+        trigger.setAttribute("aria-expanded", "true");
+      }
+      return;
+    }
+
+    const entry = e.target.closest(".menu-entry[data-menu-action]");
+    if (!entry) return;
+    const action = entry.dataset.menuAction;
+    closeMenubarMenus();
+
+    if (action === "add-file") {
+      document.getElementById("btn-add-file")?.click();
+    } else if (action === "add-magnet") {
+      document.getElementById("btn-add-magnet")?.click();
+    } else if (action === "resume-all") {
+      btnResumeAll?.click();
+    } else if (action === "pause-all") {
+      btnPauseAll?.click();
+    } else if (action === "stop-all") {
+      btnStopAll?.click();
+    } else if (action === "open-downloads") {
+      btnOpenDownloads?.click();
+    } else if (action === "open-settings") {
+      openSettingsModal("general");
+    } else if (action === "open-global-limits") {
+      openSpeedLimitPopover("down");
+    } else if (action === "open-network") {
+      openSettingsModal("network");
+    } else if (action === "open-schedule") {
+      openSettingsModal("schedule");
+    } else if (action === "toggle-sidebar") {
+      btnToggleSidebar?.click();
+    } else if (action === "toggle-details") {
+      btnToggleDetails?.click();
+    } else if (action === "reset-layout") {
+      document.getElementById("btn-reset-layout")?.click();
+    } else if (action === "open-logs") {
+      if (uiPrefs.showDetailsPanel === false) btnToggleDetails?.click();
+      document.getElementById("btn-tab-logs")?.click();
+    } else if (action === "check-updates") {
+      openSettingsModal("about");
+      document.getElementById("btn-check-updates")?.click();
+    } else if (action === "open-about") {
+      openSettingsModal("about");
+    }
+  });
+
+  menubarEl.addEventListener("mouseover", (e) => {
+    const trigger = e.target.closest(".menu-trigger");
+    if (!trigger) return;
+    if (menubarEl.querySelector(".menu-item-wrap.open")) {
+      const wrap = trigger.closest(".menu-item-wrap");
+      if (!wrap.classList.contains("open")) {
+        closeMenubarMenus();
+        wrap.classList.add("open");
+        trigger.setAttribute("aria-expanded", "true");
+      }
+    }
+  });
+}
+
+window.addEventListener("click", (e) => {
+  if (!e.target.closest("#menubar")) {
+    closeMenubarMenus();
+  }
 });
 
 if (btnToggleSidebar) {
@@ -1886,12 +2391,23 @@ const addOptionsName = document.getElementById("add-options-name");
 const addOptionsMeta = document.getElementById("add-options-meta");
 const addOptionsPath = document.getElementById("add-options-path");
 const addOptionsTag = document.getElementById("add-options-tag");
+const addOptionsPriority = document.getElementById("add-options-priority");
+const addOptionsDownLimit = document.getElementById("add-options-down-limit");
+const addOptionsDownUnit = document.getElementById("add-options-down-unit");
+const addOptionsUpLimit = document.getElementById("add-options-up-limit");
+const addOptionsUpUnit = document.getElementById("add-options-up-unit");
 const addOptionsPaused = document.getElementById("add-options-paused");
 const addOptionsSequential = document.getElementById("add-options-sequential");
+const modalAddOptionsTitle = document.getElementById("modal-add-options-title");
+const btnAddAllRemaining = document.getElementById("btn-add-all-remaining");
 const addOptionsFilesSection = document.getElementById("add-options-files-section");
 const addOptionsFilesCount = document.getElementById("add-options-files-count");
+const addOptionsSelectedSummary = document.getElementById("add-options-selected-summary");
 const addOptionsFilesList = document.getElementById("add-options-files-list");
+const addOptionsLoading = document.getElementById("add-options-loading");
 const addOptionsMagnetNote = document.getElementById("add-options-magnet-note");
+const btnRetryAddPreview = document.getElementById("btn-retry-add-preview");
+let addOptionsInspectController = null;
 
 async function submitMagnetDirect(magnetURI, opts = {}) {
   const res = await fetch("/api/torrents/magnet", {
@@ -1911,10 +2427,16 @@ async function submitFileDirect(file, opts = {}) {
   formData.append("torrentFile", file);
   if (opts.savePath) formData.append("savePath", opts.savePath);
   if (opts.tag) formData.append("tag", opts.tag);
+  if (opts.priority) formData.append("priority", opts.priority);
+  if (opts.downloadLimit !== undefined) formData.append("downloadLimit", String(opts.downloadLimit));
+  if (opts.uploadLimit !== undefined) formData.append("uploadLimit", String(opts.uploadLimit));
   if (opts.paused) formData.append("paused", "true");
   if (opts.sequential) formData.append("sequential", "true");
   if (Array.isArray(opts.deselectedFiles) && opts.deselectedFiles.length > 0) {
     formData.append("deselectedFiles", JSON.stringify(opts.deselectedFiles));
+  }
+  if (opts.filePriorities && typeof opts.filePriorities === "object" && Object.keys(opts.filePriorities).length > 0) {
+    formData.append("filePriorities", JSON.stringify(opts.filePriorities));
   }
   const res = await fetch("/api/torrents/upload", { method: "POST", body: formData });
   if (!res.ok) {
@@ -1924,119 +2446,590 @@ async function submitFileDirect(file, opts = {}) {
   fetchTorrents();
 }
 
-async function openAddOptionsDialog({ type, magnetURI, file }) {
+function abortAddOptionsInspect() {
+  if (addOptionsInspectController) {
+    try { addOptionsInspectController.abort(); } catch {}
+    addOptionsInspectController = null;
+  }
+}
+
+function parseMagnetPreviewHint(magnetURI) {
+  const raw = String(magnetURI || "").trim();
+  const dnMatch = raw.match(/[?&]dn=([^&]+)/i);
+  let name = "Magnet Torrent";
+  if (dnMatch && dnMatch[1]) {
+    try {
+      name = decodeURIComponent(dnMatch[1].replace(/\+/g, " ")) || name;
+    } catch {}
+  }
+  const hashMatch = raw.match(/urn:btih:([a-fA-F0-9]{40}|[a-zA-Z2-7]{32})/i) || raw.match(/^([a-fA-F0-9]{40})$/);
+  const hash = hashMatch ? hashMatch[1].toLowerCase() : "";
+  return {
+    name,
+    meta: hash ? `${hash.slice(0, 12)}... • Magnet URI` : "Magnet URI"
+  };
+}
+
+function updateAddOptionsSelectionSummary() {
+  if (!addOptionsSelectedSummary) return;
+  const checkboxes = Array.from(addOptionsFilesList.querySelectorAll(".add-file-checkbox"));
+  const totalCount = checkboxes.length;
+  let selectedCount = 0;
+  let selectedBytes = 0;
+  let totalBytes = 0;
+  for (const cb of checkboxes) {
+    const len = Number(cb.dataset.length) || 0;
+    totalBytes += len;
+    if (cb.checked) {
+      selectedCount += 1;
+      selectedBytes += len;
+    }
+  }
+  addOptionsSelectedSummary.textContent = `${selectedCount} / ${totalCount} selected (${formatBytes(selectedBytes)} / ${formatBytes(totalBytes)})`;
+}
+
+function renderAddOptionsPreviewInfo(info) {
+  addOptionsLoading.style.display = "none";
+  addOptionsName.textContent = info.name || "Torrent";
+  const metaParts = [];
+  if (info.size > 0) metaParts.push(formatBytes(info.size));
+  if (info.infoHash) metaParts.push(info.infoHash.slice(0, 12) + "...");
+  addOptionsMeta.textContent = metaParts.join(" \u2022 ") || "Magnet URI";
+
+  if (info.hasFileList && Array.isArray(info.files) && info.files.length > 0) {
+    addOptionsFilesSection.style.display = "block";
+    addOptionsMagnetNote.style.display = "none";
+    addOptionsFilesCount.textContent = info.files.length;
+    addOptionsFilesList.innerHTML = info.files
+      .map(
+        (f) => `
+          <div class="add-file-row">
+            <label class="add-file-name" title="${escapeHtml(f.path || f.name)}">
+              <input type="checkbox" class="add-file-checkbox" data-index="${f.index}" data-length="${Number(f.length) || 0}" checked>
+              ${escapeHtml(f.name)}
+            </label>
+            <span class="settings-hint" style="flex-shrink:0;">${formatBytes(f.length)}</span>
+            <select class="add-file-priority" data-index="${f.index}" title="File priority before downloading">
+              <option value="high">High</option>
+              <option value="normal" selected>Normal</option>
+              <option value="low">Low</option>
+              <option value="skip">Skip</option>
+            </select>
+          </div>
+        `
+      )
+      .join("");
+    updateAddOptionsSelectionSummary();
+  } else {
+    addOptionsFilesSection.style.display = "none";
+    addOptionsMagnetNote.style.display = "flex";
+    addOptionsFilesList.innerHTML = "";
+    if (addOptionsSelectedSummary) addOptionsSelectedSummary.textContent = "";
+  }
+}
+
+async function runAddOptionsInspect(targetSource) {
+  if (!targetSource) return;
+  abortAddOptionsInspect();
+  const controller = new AbortController();
+  addOptionsInspectController = controller;
+
+  addOptionsLoading.style.display = "flex";
+  addOptionsFilesSection.style.display = "none";
+  addOptionsMagnetNote.style.display = "none";
+
   try {
     let inspectRes;
-    if (type === "magnet") {
+    if (targetSource.type === "magnet") {
       inspectRes = await fetch("/api/torrents/inspect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ magnetURI })
+        body: JSON.stringify({ magnetURI: targetSource.magnetURI }),
+        signal: controller.signal
       });
     } else {
       const formData = new FormData();
-      formData.append("torrentFile", file);
-      inspectRes = await fetch("/api/torrents/inspect", { method: "POST", body: formData });
+      formData.append("torrentFile", targetSource.file);
+      inspectRes = await fetch("/api/torrents/inspect", {
+        method: "POST",
+        body: formData,
+        signal: controller.signal
+      });
     }
-    const info = await inspectRes.json();
+
+    const info = await inspectRes.json().catch(() => ({}));
+    if (controller.signal.aborted || pendingAddSource !== targetSource) return;
+
     if (!inspectRes.ok) {
       throw new Error(info.error || "Could not read torrent metadata");
     }
 
-    pendingAddSource = { type, magnetURI, file, info };
-    addOptionsName.textContent = info.name || "Torrent";
-    const metaParts = [];
-    if (info.size > 0) metaParts.push(formatBytes(info.size));
-    if (info.infoHash) metaParts.push(info.infoHash.slice(0, 12) + "...");
-    addOptionsMeta.textContent = metaParts.join(" \u2022 ") || "Magnet URI";
-    addOptionsPath.value = serverSettings.downloadDir || "";
-    addOptionsTag.value = "";
-    addOptionsPaused.checked = false;
-    addOptionsSequential.checked = false;
-
-    if (info.hasFileList && Array.isArray(info.files) && info.files.length > 0) {
-      addOptionsFilesSection.style.display = "block";
-      addOptionsMagnetNote.style.display = "none";
-      addOptionsFilesCount.textContent = info.files.length;
-      addOptionsFilesList.innerHTML = info.files
-        .map(
-          (f) => `
-            <label class="add-file-row">
-              <span class="add-file-name" title="${escapeHtml(f.path || f.name)}">
-                <input type="checkbox" class="add-file-checkbox" data-index="${f.index}" checked>
-                ${escapeHtml(f.name)}
-              </span>
-              <span class="settings-hint" style="flex-shrink:0;">${formatBytes(f.length)}</span>
-            </label>
-          `
-        )
-        .join("");
-    } else {
-      addOptionsFilesSection.style.display = "none";
-      addOptionsMagnetNote.style.display = "block";
-      addOptionsFilesList.innerHTML = "";
-    }
-
-    modalAddOptions.classList.add("active");
+    targetSource.info = info;
+    renderAddOptionsPreviewInfo(info);
   } catch (e) {
+    if (e?.name === "AbortError" || controller.signal.aborted) return;
+    if (pendingAddSource !== targetSource) return;
+    addOptionsLoading.style.display = "none";
     alert("Failed to inspect torrent: " + e.message);
+    if (pendingAddQueue.length > 0) {
+      const nextItem = pendingAddQueue.shift();
+      await openAddOptionsDialog(nextItem, { keepQueue: true });
+    } else {
+      modalAddOptions.classList.remove("active");
+      pendingAddSource = null;
+      pendingAddTotal = 0;
+    }
+  } finally {
+    if (addOptionsInspectController === controller) {
+      addOptionsInspectController = null;
+    }
   }
+}
+
+function updateAddOptionsQueueHeader() {
+  const remaining = pendingAddQueue.length;
+  const total = Math.max(pendingAddTotal, remaining + 1);
+  const currentIdx = total - remaining;
+  if (modalAddOptionsTitle) {
+    modalAddOptionsTitle.textContent = total > 1
+      ? `Add Torrent Options (${currentIdx} / ${total})`
+      : "Add Torrent Options";
+  }
+  if (btnAddAllRemaining) {
+    if (remaining > 0) {
+      btnAddAllRemaining.style.display = "inline-flex";
+      btnAddAllRemaining.textContent = `Start All Remaining (${remaining + 1})`;
+    } else {
+      btnAddAllRemaining.style.display = "none";
+    }
+  }
+}
+
+async function openAddOptionsQueue(items) {
+  if (!Array.isArray(items) || items.length === 0) return;
+  pendingAddQueue = items.slice(1);
+  pendingAddTotal = items.length;
+  await openAddOptionsDialog(items[0], { keepQueue: true });
+}
+
+async function openAddOptionsDialog({ type, magnetURI, file }, { keepQueue = false } = {}) {
+  abortAddOptionsInspect();
+  if (!keepQueue) {
+    pendingAddQueue = [];
+    pendingAddTotal = 1;
+  }
+  updateAddOptionsQueueHeader();
+  const source = { type, magnetURI, file, info: null };
+  pendingAddSource = source;
+
+  if (type === "magnet") {
+    const hint = parseMagnetPreviewHint(magnetURI);
+    addOptionsName.textContent = hint.name;
+    addOptionsMeta.textContent = hint.meta;
+  } else {
+    addOptionsName.textContent = file?.name || "Torrent";
+    addOptionsMeta.textContent = file?.size ? formatBytes(file.size) : "";
+  }
+
+  addOptionsPath.value = serverSettings.downloadDir || "";
+  addOptionsTag.value = "";
+  if (addOptionsPriority) addOptionsPriority.value = "normal";
+  if (addOptionsDownLimit) addOptionsDownLimit.value = "";
+  if (addOptionsDownUnit) addOptionsDownUnit.value = "mb";
+  if (addOptionsUpLimit) addOptionsUpLimit.value = "";
+  if (addOptionsUpUnit) addOptionsUpUnit.value = "mb";
+  addOptionsPaused.checked = false;
+  addOptionsSequential.checked = false;
+  addOptionsFilesList.innerHTML = "";
+  if (addOptionsSelectedSummary) addOptionsSelectedSummary.textContent = "";
+
+  modalAddOptions.classList.add("active");
+  await runAddOptionsInspect(source);
 }
 
 document.getElementById("btn-browse-add-dir").addEventListener("click", (e) => {
   browseDirectory(addOptionsPath, e.currentTarget);
 });
 
+addOptionsFilesList.addEventListener("change", (e) => {
+  if (e.target?.classList?.contains("add-file-checkbox")) {
+    const row = e.target.closest(".add-file-row");
+    const sel = row?.querySelector(".add-file-priority");
+    if (sel) {
+      sel.value = e.target.checked ? (sel.value === "skip" ? "normal" : sel.value) : "skip";
+    }
+    updateAddOptionsSelectionSummary();
+  } else if (e.target?.classList?.contains("add-file-priority")) {
+    const row = e.target.closest(".add-file-row");
+    const cb = row?.querySelector(".add-file-checkbox");
+    if (cb) {
+      cb.checked = e.target.value !== "skip";
+    }
+    updateAddOptionsSelectionSummary();
+  }
+});
+
+if (btnRetryAddPreview) {
+  btnRetryAddPreview.addEventListener("click", () => {
+    if (pendingAddSource) {
+      runAddOptionsInspect(pendingAddSource);
+    }
+  });
+}
+
 document.getElementById("btn-add-files-all").addEventListener("click", () => {
   addOptionsFilesList.querySelectorAll(".add-file-checkbox").forEach((cb) => {
     cb.checked = true;
   });
+  addOptionsFilesList.querySelectorAll(".add-file-priority").forEach((sel) => {
+    if (sel.value === "skip") sel.value = "normal";
+  });
+  updateAddOptionsSelectionSummary();
 });
 
 document.getElementById("btn-add-files-none").addEventListener("click", () => {
   addOptionsFilesList.querySelectorAll(".add-file-checkbox").forEach((cb) => {
     cb.checked = false;
   });
+  addOptionsFilesList.querySelectorAll(".add-file-priority").forEach((sel) => {
+    sel.value = "skip";
+  });
+  updateAddOptionsSelectionSummary();
 });
 
-document.getElementById("modal-add-options-close").addEventListener("click", () => {
+function closeAddOptionsModal() {
+  abortAddOptionsInspect();
   modalAddOptions.classList.remove("active");
   pendingAddSource = null;
-});
-document.getElementById("modal-add-options-cancel").addEventListener("click", () => {
-  modalAddOptions.classList.remove("active");
-  pendingAddSource = null;
-});
+  pendingAddQueue = [];
+  pendingAddTotal = 0;
+}
 
-document.getElementById("modal-add-options-submit").addEventListener("click", async (e) => {
-  if (!pendingAddSource) return;
-  const submitBtn = e.currentTarget;
-  submitBtn.disabled = true;
+document.getElementById("modal-add-options-close").addEventListener("click", closeAddOptionsModal);
+document.getElementById("modal-add-options-cancel").addEventListener("click", closeAddOptionsModal);
 
+function collectAddOptionsPayload(includeFileSelections = true) {
   const rawPath = addOptionsPath.value.trim();
+  const downLimit = readLimitInputKbps(addOptionsDownLimit, addOptionsDownUnit);
+  const upLimit = readLimitInputKbps(addOptionsUpLimit, addOptionsUpUnit);
   const opts = {
     savePath: rawPath === (serverSettings.downloadDir || "") ? "" : rawPath,
     tag: addOptionsTag.value.trim(),
+    priority: addOptionsPriority?.value || "normal",
+    ...(downLimit > 0 ? { downloadLimit: downLimit } : {}),
+    ...(upLimit > 0 ? { uploadLimit: upLimit } : {}),
     paused: addOptionsPaused.checked,
-    sequential: addOptionsSequential.checked,
-    deselectedFiles: Array.from(addOptionsFilesList.querySelectorAll(".add-file-checkbox:not(:checked)")).map(
-      (cb) => parseInt(cb.dataset.index, 10)
-    )
+    sequential: addOptionsSequential.checked
   };
+  if (includeFileSelections) {
+    const deselectedFiles = [];
+    const filePriorities = {};
+    addOptionsFilesList.querySelectorAll(".add-file-checkbox").forEach((cb) => {
+      const idx = parseInt(cb.dataset.index, 10);
+      if (!Number.isInteger(idx)) return;
+      const row = cb.closest(".add-file-row");
+      const prioSel = row?.querySelector(".add-file-priority");
+      const prio = cb.checked ? (prioSel?.value || "normal") : "skip";
+      if (!cb.checked || prio === "skip") {
+        deselectedFiles.push(idx);
+      } else if (prio === "high" || prio === "low") {
+        filePriorities[idx] = prio;
+      }
+    });
+    opts.deselectedFiles = deselectedFiles;
+    if (Object.keys(filePriorities).length > 0) {
+      opts.filePriorities = filePriorities;
+    }
+  }
+  return opts;
+}
+
+document.getElementById("modal-add-options-submit").addEventListener("click", async (e) => {
+  if (!pendingAddSource) return;
+  const source = pendingAddSource;
+  abortAddOptionsInspect();
+  const submitBtn = e.currentTarget;
+  submitBtn.disabled = true;
+
+  const opts = collectAddOptionsPayload(true);
 
   try {
-    if (pendingAddSource.type === "magnet") {
-      await submitMagnetDirect(pendingAddSource.magnetURI, opts);
+    if (source.type === "magnet") {
+      await submitMagnetDirect(source.magnetURI, opts);
     } else {
-      await submitFileDirect(pendingAddSource.file, opts);
+      await submitFileDirect(source.file, opts);
     }
-    modalAddOptions.classList.remove("active");
-    pendingAddSource = null;
-    flashStatus("Torrent added");
+    if (pendingAddQueue.length > 0) {
+      const nextItem = pendingAddQueue.shift();
+      flashStatus(`Torrent added (${pendingAddQueue.length + 1} remaining)`);
+      await openAddOptionsDialog(nextItem, { keepQueue: true });
+    } else {
+      closeAddOptionsModal();
+      flashStatus("Torrent added");
+    }
   } catch (err) {
     alert("Failed to add torrent: " + err.message);
   } finally {
     submitBtn.disabled = false;
+  }
+});
+
+if (btnAddAllRemaining) {
+  btnAddAllRemaining.addEventListener("click", async () => {
+    if (!pendingAddSource) return;
+    const current = pendingAddSource;
+    const rest = [...pendingAddQueue];
+    abortAddOptionsInspect();
+    btnAddAllRemaining.disabled = true;
+    const submitBtn = document.getElementById("modal-add-options-submit");
+    if (submitBtn) submitBtn.disabled = true;
+
+    const currentOpts = collectAddOptionsPayload(true);
+    const sharedOpts = collectAddOptionsPayload(false);
+    closeAddOptionsModal();
+
+    let added = 0;
+    const errors = [];
+    const batch = [{ item: current, opts: currentOpts }, ...rest.map((item) => ({ item, opts: sharedOpts }))];
+    await Promise.all(
+      batch.map(async ({ item, opts }) => {
+        try {
+          if (item.type === "magnet") {
+            await submitMagnetDirect(item.magnetURI, opts);
+          } else {
+            await submitFileDirect(item.file, opts);
+          }
+          added += 1;
+        } catch (err) {
+          errors.push(err.message);
+        }
+      })
+    );
+    btnAddAllRemaining.disabled = false;
+    if (submitBtn) submitBtn.disabled = false;
+    if (errors.length > 0) {
+      alert(`Added ${added} torrent(s). Some failed:\n${errors.join("\n")}`);
+    } else {
+      flashStatus(`Added ${added} torrents`);
+    }
+  });
+}
+
+// Per-Torrent Speed Limits Modal
+const modalLimits = document.getElementById("modal-limits");
+const limitsModalName = document.getElementById("limits-modal-name");
+const limitsModalDown = document.getElementById("limits-modal-down");
+const limitsModalDownUnit = document.getElementById("limits-modal-down-unit");
+const limitsModalUp = document.getElementById("limits-modal-up");
+const limitsModalUpUnit = document.getElementById("limits-modal-up-unit");
+
+function syncModalLimitPresetHighlights() {
+  const downKbps = readLimitInputKbps(limitsModalDown, limitsModalDownUnit);
+  const upKbps = readLimitInputKbps(limitsModalUp, limitsModalUpUnit);
+  document.querySelectorAll('#modal-limits .modal-limit-preset[data-target="down"]').forEach((btn) => {
+    btn.classList.toggle("active", parseInt(btn.dataset.kbps, 10) === downKbps);
+  });
+  document.querySelectorAll('#modal-limits .modal-limit-preset[data-target="up"]').forEach((btn) => {
+    btn.classList.toggle("active", parseInt(btn.dataset.kbps, 10) === upKbps);
+  });
+}
+
+function openLimitsModal(hashesOrOne) {
+  const list = Array.isArray(hashesOrOne) ? hashesOrOne : [hashesOrOne];
+  if (list.length === 0) return;
+  limitsModalHashes = list;
+  if (list.length === 1) {
+    const t = torrents.find((item) => item.infoHash === list[0]);
+    limitsModalName.textContent = t?.name || "torrent";
+    setLimitFieldFromKbps(t?.downloadLimit ?? -1, limitsModalDown, limitsModalDownUnit, "mb");
+    setLimitFieldFromKbps(t?.uploadLimit ?? -1, limitsModalUp, limitsModalUpUnit, "mb");
+  } else {
+    limitsModalName.textContent = `${list.length} selected torrents`;
+    setLimitFieldFromKbps(-1, limitsModalDown, limitsModalDownUnit, "mb");
+    setLimitFieldFromKbps(-1, limitsModalUp, limitsModalUpUnit, "mb");
+  }
+  syncModalLimitPresetHighlights();
+  modalLimits.classList.add("active");
+  limitsModalDown.focus();
+  limitsModalDown.select();
+}
+
+async function applyLimitsModalValues(downloadLimit, uploadLimit) {
+  if (limitsModalHashes.length === 0) return;
+  const targets = [...limitsModalHashes];
+  limitsModalHashes = [];
+  modalLimits.classList.remove("active");
+  await runBulkAction(targets, (hash) =>
+    fetch(`/api/torrents/${hash}/limits`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ downloadLimit, uploadLimit })
+    })
+  );
+  const dText = downloadLimit > 0 ? formatLimitKbps(downloadLimit) : "\u221E";
+  const uText = uploadLimit > 0 ? formatLimitKbps(uploadLimit) : "\u221E";
+  flashStatus(`Torrent limits: \u2193 ${dText} / \u2191 ${uText}`);
+}
+
+if (btnEditDetailLimits) {
+  btnEditDetailLimits.addEventListener("click", () => {
+    const selectedList = getSelectedTorrentsList();
+    if (selectedList.length > 0) {
+      openLimitsModal(selectedList.map((t) => t.infoHash));
+    } else if (selectedHash) {
+      openLimitsModal([selectedHash]);
+    }
+  });
+}
+
+document.getElementById("modal-limits-close")?.addEventListener("click", () => {
+  modalLimits.classList.remove("active");
+  limitsModalHashes = [];
+});
+document.getElementById("modal-limits-cancel")?.addEventListener("click", () => {
+  modalLimits.classList.remove("active");
+  limitsModalHashes = [];
+});
+document.getElementById("modal-limits-reset")?.addEventListener("click", () => applyLimitsModalValues(-1, -1));
+document.getElementById("modal-limits-save")?.addEventListener("click", () => {
+  const down = readLimitInputKbps(limitsModalDown, limitsModalDownUnit);
+  const up = readLimitInputKbps(limitsModalUp, limitsModalUpUnit);
+  applyLimitsModalValues(down, up);
+});
+modalLimits?.addEventListener("click", (e) => {
+  const btn = e.target.closest(".modal-limit-preset");
+  if (!btn) return;
+  const kbps = parseInt(btn.dataset.kbps, 10);
+  if (btn.dataset.target === "down") {
+    setLimitFieldFromKbps(kbps, limitsModalDown, limitsModalDownUnit, "mb");
+  } else if (btn.dataset.target === "up") {
+    setLimitFieldFromKbps(kbps, limitsModalUp, limitsModalUpUnit, "mb");
+  }
+  syncModalLimitPresetHighlights();
+});
+[limitsModalDown, limitsModalDownUnit, limitsModalUp, limitsModalUpUnit].forEach((el) => {
+  el?.addEventListener("input", syncModalLimitPresetHighlights);
+  el?.addEventListener("change", syncModalLimitPresetHighlights);
+});
+
+// Global Speed Limit Status Bar Popover
+const speedLimitPopover = document.getElementById("speed-limit-popover");
+const statusDownLimitBtn = document.getElementById("status-down-limit-btn");
+const statusUpLimitBtn = document.getElementById("status-up-limit-btn");
+const popoverDownLimit = document.getElementById("popover-down-limit");
+const popoverDownUnit = document.getElementById("popover-down-unit");
+const popoverUpLimit = document.getElementById("popover-up-limit");
+const popoverUpUnit = document.getElementById("popover-up-unit");
+const popoverScheduleNote = document.getElementById("popover-schedule-note");
+
+function populateSpeedLimitInputs() {
+  setLimitFieldFromKbps(effectiveLimits.maxDownloadSpeed, popoverDownLimit, popoverDownUnit, "mb");
+  setLimitFieldFromKbps(effectiveLimits.maxUploadSpeed, popoverUpLimit, popoverUpUnit, "mb");
+
+  const syncPresetHighlight = (target, currentKbps) => {
+    speedLimitPopover?.querySelectorAll(`.speed-presets[data-target="${target}"] .speed-preset-btn`).forEach((btn) => {
+      const presetKbps = parseInt(btn.dataset.kbps, 10);
+      btn.classList.toggle("active", presetKbps === (currentKbps > 0 ? currentKbps : -1));
+    });
+  };
+  syncPresetHighlight("down", effectiveLimits.maxDownloadSpeed);
+  syncPresetHighlight("up", effectiveLimits.maxUploadSpeed);
+
+  if (popoverScheduleNote) {
+    popoverScheduleNote.textContent = effectiveLimits.schedulerActive
+      ? "Bandwidth Scheduler alt window active right now"
+      : "Supports MB/s, KB/s, or Mbps";
+  }
+}
+
+function openSpeedLimitPopover(focusSide = "down") {
+  if (!speedLimitPopover) return;
+  populateSpeedLimitInputs();
+  speedLimitPopover.classList.add("active");
+  if (focusSide === "up" && popoverUpLimit) {
+    popoverUpLimit.focus();
+    popoverUpLimit.select();
+  } else if (popoverDownLimit) {
+    popoverDownLimit.focus();
+    popoverDownLimit.select();
+  }
+}
+
+function closeSpeedLimitPopover() {
+  speedLimitPopover?.classList.remove("active");
+}
+
+async function saveGlobalSpeedLimits({ maxDownloadSpeed, maxUploadSpeed }) {
+  const payload = {};
+  if (maxDownloadSpeed !== undefined) payload.maxDownloadSpeed = maxDownloadSpeed;
+  if (maxUploadSpeed !== undefined) payload.maxUploadSpeed = maxUploadSpeed;
+  const res = await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload)
+  });
+  if (res.ok) {
+    serverSettings = await res.json();
+    applyGlobalLimitsState({
+      maxDownloadSpeed: serverSettings.maxDownloadSpeed ?? -1,
+      maxUploadSpeed: serverSettings.maxUploadSpeed ?? -1,
+      activeDownloadLimit: serverSettings.schedulerActive
+        ? (serverSettings.scheduler?.altDownloadSpeed ?? -1)
+        : (serverSettings.maxDownloadSpeed ?? -1),
+      activeUploadLimit: serverSettings.schedulerActive
+        ? (serverSettings.scheduler?.altUploadSpeed ?? -1)
+        : (serverSettings.maxUploadSpeed ?? -1),
+      schedulerActive: Boolean(serverSettings.schedulerActive)
+    });
+    populateSpeedLimitInputs();
+    const dStr = effectiveLimits.maxDownloadSpeed > 0 ? formatLimitKbps(effectiveLimits.maxDownloadSpeed) : "\u221E";
+    const uStr = effectiveLimits.maxUploadSpeed > 0 ? formatLimitKbps(effectiveLimits.maxUploadSpeed) : "\u221E";
+    flashStatus(`Global limits: \u2193 ${dStr} / \u2191 ${uStr}`);
+  }
+}
+
+const bindStatusLimitTrigger = (btnEl, side) => {
+  if (!btnEl) return;
+  btnEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (speedLimitPopover?.classList.contains("active")) {
+      closeSpeedLimitPopover();
+    } else {
+      openSpeedLimitPopover(side);
+    }
+  });
+  btnEl.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openSpeedLimitPopover(side);
+  });
+};
+bindStatusLimitTrigger(statusDownLimitBtn, "down");
+bindStatusLimitTrigger(statusUpLimitBtn, "up");
+
+document.getElementById("speed-popover-close")?.addEventListener("click", closeSpeedLimitPopover);
+document.getElementById("btn-popover-limits-apply")?.addEventListener("click", async () => {
+  const maxDownloadSpeed = readLimitInputKbps(popoverDownLimit, popoverDownUnit);
+  const maxUploadSpeed = readLimitInputKbps(popoverUpLimit, popoverUpUnit);
+  await saveGlobalSpeedLimits({ maxDownloadSpeed, maxUploadSpeed });
+  closeSpeedLimitPopover();
+});
+
+speedLimitPopover?.addEventListener("click", async (e) => {
+  const presetBtn = e.target.closest(".speed-preset-btn");
+  if (!presetBtn) return;
+  const group = presetBtn.closest(".speed-presets")?.dataset.target;
+  const kbps = parseInt(presetBtn.dataset.kbps, 10);
+  if (group === "down") {
+    await saveGlobalSpeedLimits({ maxDownloadSpeed: kbps });
+  } else if (group === "up") {
+    await saveGlobalSpeedLimits({ maxUploadSpeed: kbps });
+  }
+});
+
+window.addEventListener("click", (e) => {
+  if (speedLimitPopover?.classList.contains("active") && !e.target.closest("#speed-limit-popover") && !e.target.closest(".status-speed-btn")) {
+    closeSpeedLimitPopover();
   }
 });
 
@@ -2099,21 +3092,30 @@ document.getElementById("modal-magnet-cancel").addEventListener("click", () => {
 });
 
 document.getElementById("modal-magnet-submit").addEventListener("click", async () => {
-  const magnetURI = magnetInput.value.trim();
-  if (!magnetURI) return;
+  const entries = magnetInput.value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (entries.length === 0) return;
   modalMagnet.classList.remove("active");
   if (serverSettings.showAddDialog !== false) {
-    await openAddOptionsDialog({ type: "magnet", magnetURI });
+    await openAddOptionsQueue(entries.map((magnetURI) => ({ type: "magnet", magnetURI })));
     return;
   }
-  try {
-    await submitMagnetDirect(magnetURI);
-  } catch (e) {
-    alert("Failed to add magnet link: " + e.message);
+  const errors = [];
+  await Promise.all(
+    entries.map((magnetURI) =>
+      submitMagnetDirect(magnetURI).catch((e) => errors.push(e.message))
+    )
+  );
+  if (errors.length > 0) {
+    alert("Failed to add magnet link(s): " + errors.join("\n"));
+  } else {
+    flashStatus(entries.length > 1 ? `Added ${entries.length} torrents` : "Torrent added");
   }
 });
 
-// File Upload
+// File Upload (supports selecting multiple .torrent files at once)
 document.getElementById("btn-add-file").addEventListener("click", () => {
   fileInput.value = "";
   fileInput.click();
@@ -2121,31 +3123,34 @@ document.getElementById("btn-add-file").addEventListener("click", () => {
 
 fileInput.addEventListener("change", async () => {
   if (!fileInput.files || fileInput.files.length === 0) return;
-  const file = fileInput.files[0];
+  const files = Array.from(fileInput.files);
   if (serverSettings.showAddDialog !== false) {
-    await openAddOptionsDialog({ type: "file", file });
+    await openAddOptionsQueue(files.map((file) => ({ type: "file", file })));
     return;
   }
-  try {
-    await submitFileDirect(file);
-  } catch (e) {
-    alert("Failed to upload torrent file: " + e.message);
+  const errors = [];
+  await Promise.all(files.map((file) => submitFileDirect(file).catch((e) => errors.push(e.message))));
+  if (errors.length > 0) {
+    alert("Failed to upload torrent file(s): " + errors.join("\n"));
+  } else {
+    flashStatus(files.length > 1 ? `Added ${files.length} torrents` : "Torrent added");
   }
 });
 
-// Drag & Drop
+// Drag & Drop (supports dropping multiple .torrent files)
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", async (e) => {
   e.preventDefault();
   if (!e.dataTransfer.files || e.dataTransfer.files.length === 0) return;
   const torrentFiles = Array.from(e.dataTransfer.files).filter((f) => f.name.endsWith(".torrent"));
-  if (torrentFiles.length === 1 && serverSettings.showAddDialog !== false) {
-    await openAddOptionsDialog({ type: "file", file: torrentFiles[0] });
+  if (torrentFiles.length === 0) return;
+  if (serverSettings.showAddDialog !== false) {
+    await openAddOptionsQueue(torrentFiles.map((file) => ({ type: "file", file })));
     return;
   }
-  for (const file of torrentFiles) {
-    await submitFileDirect(file).catch((err) => alert("Failed to add torrent: " + err.message));
-  }
+  await Promise.all(
+    torrentFiles.map((file) => submitFileDirect(file).catch((err) => alert("Failed to add torrent: " + err.message)))
+  );
 });
 
 // Delete Modal (supports single or multi-select)
@@ -2205,7 +3210,9 @@ const settingsLoggingEnabled = document.getElementById("settings-logging-enabled
 const settingsLoggingLevel = document.getElementById("settings-logging-level");
 const settingsLogsPath = document.getElementById("settings-logs-path");
 const settingsDownSpeed = document.getElementById("settings-down-speed");
+const settingsDownUnit = document.getElementById("settings-down-unit");
 const settingsUpSpeed = document.getElementById("settings-up-speed");
+const settingsUpUnit = document.getElementById("settings-up-unit");
 const settingsMaxConns = document.getElementById("settings-max-conns");
 const settingsMaxActiveDownloads = document.getElementById("settings-max-active-downloads");
 const settingsSeedRatioLimit = document.getElementById("settings-seed-ratio-limit");
@@ -2557,8 +3564,8 @@ async function openSettingsModal(initialTab = "general") {
     settingsWatchFolderPath.value = data.watchFolderPath || "";
     settingsWatchFolderAction.value = data.watchFolderAction || "rename";
     settingsWatchFolderTag.value = data.watchFolderTag || "";
-    settingsDownSpeed.value = data.maxDownloadSpeed ?? -1;
-    settingsUpSpeed.value = data.maxUploadSpeed ?? -1;
+    setLimitFieldFromKbps(data.maxDownloadSpeed ?? -1, settingsDownSpeed, settingsDownUnit, "mb");
+    setLimitFieldFromKbps(data.maxUploadSpeed ?? -1, settingsUpSpeed, settingsUpUnit, "mb");
     settingsMaxConns.value = data.maxConns ?? 120;
     settingsMaxActiveDownloads.value = data.maxActiveDownloads ?? 0;
     settingsSeedRatioLimit.value = data.seedRatioLimit ?? -1;
@@ -2704,8 +3711,8 @@ document.getElementById("btn-refresh-interfaces").addEventListener("click", asyn
 });
 
 document.getElementById("btn-max-bandwidth-preset").addEventListener("click", () => {
-  settingsDownSpeed.value = -1;
-  settingsUpSpeed.value = -1;
+  setLimitFieldFromKbps(-1, settingsDownSpeed, settingsDownUnit, "mb");
+  setLimitFieldFromKbps(-1, settingsUpSpeed, settingsUpUnit, "mb");
   settingsMaxConns.value = 250;
   settingsMultiNetwork.checked = true;
   flashStatus("Applied Max Bandwidth preset (click Save Settings)");
@@ -2724,16 +3731,14 @@ document.getElementById("btn-reset-download-dir").addEventListener("click", () =
 
 document.getElementById("modal-settings-save").addEventListener("click", async () => {
   const downloadDir = settingsDownloadDir.value.trim();
-  const parsedDown = parseInt(settingsDownSpeed.value, 10);
-  const parsedUp = parseInt(settingsUpSpeed.value, 10);
   const parsedConns = parseInt(settingsMaxConns.value, 10);
   const parsedQueue = parseInt(settingsMaxActiveDownloads.value, 10);
   const parsedRatio = parseFloat(settingsSeedRatioLimit.value);
   const parsedSchedDown = parseInt(settingsSchedulerDown.value, 10);
   const parsedSchedUp = parseInt(settingsSchedulerUp.value, 10);
 
-  const maxDownloadSpeed = Number.isNaN(parsedDown) ? -1 : parsedDown;
-  const maxUploadSpeed = Number.isNaN(parsedUp) ? -1 : parsedUp;
+  const maxDownloadSpeed = readLimitInputKbps(settingsDownSpeed, settingsDownUnit);
+  const maxUploadSpeed = readLimitInputKbps(settingsUpSpeed, settingsUpUnit);
   const maxConns = Number.isNaN(parsedConns) ? 120 : Math.max(10, Math.min(500, parsedConns));
   const maxActiveDownloads = Number.isNaN(parsedQueue) ? 0 : Math.max(0, parsedQueue);
   const seedRatioLimit = Number.isNaN(parsedRatio) || parsedRatio < 0 ? -1 : parsedRatio;
@@ -2812,6 +3817,17 @@ document.getElementById("modal-settings-save").addEventListener("click", async (
     if (res.ok) {
       serverSettings = await res.json();
       applyUiPrefs(ui);
+      applyGlobalLimitsState({
+        maxDownloadSpeed: serverSettings.maxDownloadSpeed ?? -1,
+        maxUploadSpeed: serverSettings.maxUploadSpeed ?? -1,
+        activeDownloadLimit: serverSettings.schedulerActive
+          ? (serverSettings.scheduler?.altDownloadSpeed ?? -1)
+          : (serverSettings.maxDownloadSpeed ?? -1),
+        activeUploadLimit: serverSettings.schedulerActive
+          ? (serverSettings.scheduler?.altUploadSpeed ?? -1)
+          : (serverSettings.maxUploadSpeed ?? -1),
+        schedulerActive: Boolean(serverSettings.schedulerActive)
+      });
       applyLoggingState(serverSettings);
       renderLogsTab(false);
       updateSchedulerIndicator(Boolean(serverSettings.schedulerActive));
@@ -2913,11 +3929,14 @@ window.addEventListener("keydown", (e) => {
   const inInput = ["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName);
 
   if (e.key === "Escape") {
+    closeMenubarMenus();
+    closeSpeedLimitPopover();
     contextMenu.classList.remove("active");
     if (columnMenu) columnMenu.classList.remove("active");
     modalMagnet.classList.remove("active");
-    modalAddOptions.classList.remove("active");
-    pendingAddSource = null;
+    closeAddOptionsModal();
+    modalLimits?.classList.remove("active");
+    limitsModalHashes = [];
     modalTag.classList.remove("active");
     tagModalHashes = [];
     modalDelete.classList.remove("active");

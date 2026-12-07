@@ -73,7 +73,7 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
 
   const isLocalHostHeader = (req) => {
     const hostHeader = req?.headers?.host;
-    if (!hostHeader) return true;
+    if (!hostHeader) return false;
     return LOCAL_HOSTNAMES.has(extractHostWithoutPort(hostHeader));
   };
 
@@ -105,9 +105,10 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
     if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !isTrustedOrigin(req)) {
       return res.status(403).json({ error: "Forbidden cross-origin request." });
     }
+    const activePort = server.address()?.port || port;
     res.setHeader(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+      `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'self' ws://127.0.0.1:${activePort} ws://localhost:${activePort}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`
     );
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "DENY");
@@ -188,26 +189,54 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
   });
 
   app.post("/api/torrents/inspect", upload.single("torrentFile"), async (req, res) => {
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    res.on("close", onClose);
     try {
       const source = req.file?.buffer || req.body?.magnetURI;
       if (!source) return res.status(400).json({ error: "Missing torrent source" });
-      const info = await torrentManager.inspectTorrentSource(source);
-      res.json(info);
+      const rawTimeout = Number(req.body?.timeoutMs);
+      const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout >= 1000 && rawTimeout <= 60000
+        ? rawTimeout
+        : undefined;
+      const info = await torrentManager.inspectTorrentSource(source, {
+        signal: controller.signal,
+        ...(timeoutMs ? { timeoutMs } : {})
+      });
+      if (!res.writableEnded) {
+        res.json(info);
+      }
     } catch (e) {
-      res.status(400).json({ error: e.message });
+      if (e?.name === "AbortError" || controller.signal.aborted) {
+        if (!res.writableEnded) res.status(499).json({ error: "Preview cancelled" });
+        return;
+      }
+      if (!res.writableEnded) {
+        res.status(400).json({ error: e.message });
+      }
+    } finally {
+      res.removeListener("close", onClose);
     }
   });
 
   app.post("/api/torrents/magnet", async (req, res) => {
-    const { magnetURI, savePath, tag, paused, sequential, deselectedFiles } = req.body || {};
+    const { magnetURI, savePath, tag, priority, downloadLimit, uploadLimit, paused, sequential, deselectedFiles, filePriorities } = req.body || {};
     if (!magnetURI) return res.status(400).json({ error: "Missing magnetURI" });
     try {
       const torrent = await torrentManager.addTorrent(magnetURI, {
         savePath,
         tag,
+        priority,
+        downloadLimit,
+        uploadLimit,
         paused: Boolean(paused),
         sequential: Boolean(sequential),
-        deselectedFiles: Array.isArray(deselectedFiles) ? deselectedFiles : undefined
+        deselectedFiles: Array.isArray(deselectedFiles) ? deselectedFiles : undefined,
+        filePriorities: filePriorities && typeof filePriorities === "object" ? filePriorities : undefined
       });
       if (typeof onOpenWindowRequest === "function") {
         onOpenWindowRequest();
@@ -233,12 +262,26 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
         deselectedFiles = req.body.deselectedFiles;
       }
 
+      let filePriorities;
+      if (typeof req.body?.filePriorities === "string" && req.body.filePriorities.trim()) {
+        try {
+          const parsed = JSON.parse(req.body.filePriorities);
+          if (parsed && typeof parsed === "object") filePriorities = parsed;
+        } catch {}
+      } else if (req.body?.filePriorities && typeof req.body.filePriorities === "object") {
+        filePriorities = req.body.filePriorities;
+      }
+
       const torrent = await torrentManager.addTorrent(req.file.buffer, {
         savePath: req.body?.savePath || undefined,
         tag: req.body?.tag || undefined,
+        priority: req.body?.priority || undefined,
+        downloadLimit: req.body?.downloadLimit,
+        uploadLimit: req.body?.uploadLimit,
         paused: req.body?.paused === "true" || req.body?.paused === true,
         sequential: req.body?.sequential === "true" || req.body?.sequential === true,
-        deselectedFiles
+        deselectedFiles,
+        filePriorities
       });
       if (typeof onOpenWindowRequest === "function") {
         onOpenWindowRequest();
@@ -246,6 +289,28 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
       res.json(torrent);
     } catch (e) {
       res.status(400).json({ error: e.message });
+    }
+  });
+
+  app.post("/api/torrents/:infoHash/limits", async (req, res) => {
+    try {
+      const { downloadLimit, uploadLimit } = req.body || {};
+      const ok = await torrentManager.setTorrentLimits(req.params.infoHash, { downloadLimit, uploadLimit });
+      if (!ok) return res.status(404).json({ ok: false, error: "Torrent not found" });
+      res.json({ ok, ...torrentManager.getTorrentLimits(req.params.infoHash) });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
+    }
+  });
+
+  app.post("/api/torrents/:infoHash/priority", async (req, res) => {
+    try {
+      const priority = req.body?.priority || "normal";
+      const ok = await torrentManager.setTorrentPriority(req.params.infoHash, priority);
+      if (!ok) return res.status(404).json({ ok: false, error: "Torrent not found" });
+      res.json({ ok, priority: torrentManager.getTorrentPriority(req.params.infoHash) });
+    } catch (e) {
+      res.status(400).json({ ok: false, error: e.message });
     }
   });
 
@@ -578,7 +643,8 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
         type: "logs-init",
         ...getLogStatePayload(),
         logs: entries,
-        updateState: updateManager.getState()
+        updateState: updateManager.getState(),
+        limits: torrentManager.getEffectiveLimits()
       }));
     }
   });
@@ -602,6 +668,7 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
       torrents: torrentManager.getAllTorrents(),
       network: torrentManager.getNetworkSnapshot(),
       schedulerActive: torrentManager.isSchedulerActive(),
+      limits: torrentManager.getEffectiveLimits(),
       onCompleteAction: torrentManager.settings.onCompleteAction || "none",
       pendingPowerAction: torrentManager.getPendingPowerAction()
     };
