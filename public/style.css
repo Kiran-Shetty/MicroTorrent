@@ -209,12 +209,12 @@ body {
 .toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   flex-wrap: wrap;
   background-color: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
-  padding: 5px 10px;
-  gap: 6px 8px;
+  padding: 5px 8px;
+  gap: 5px 6px;
   min-height: 36px;
   flex-shrink: 0;
 }
@@ -240,6 +240,7 @@ body {
   align-items: center;
   flex-wrap: wrap;
   gap: 3px;
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -248,11 +249,28 @@ body {
   align-items: center;
   gap: 4px;
   margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.toolbar .btn {
+  height: 26px;
+  box-sizing: border-box;
+}
+
+.toolbar .btn-icon-only {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
+  font-size: 12px;
 }
 
 .btn-tb-add {
-  min-width: 28px;
-  padding: 4px 7px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
   background-color: rgba(46, 204, 113, 0.16);
   border-color: rgba(46, 204, 113, 0.45);
   color: var(--accent-green);
@@ -265,8 +283,10 @@ body {
 }
 
 .btn-tb-magnet {
-  min-width: 28px;
-  padding: 4px 7px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
   background-color: rgba(52, 152, 219, 0.16);
   border-color: rgba(52, 152, 219, 0.45);
   color: var(--accent-blue);
@@ -278,7 +298,8 @@ body {
 }
 
 .btn-tb-compact {
-  padding: 4px 7px;
+  height: 26px;
+  padding: 0 7px;
   font-size: 11px;
 }
 
@@ -407,9 +428,9 @@ body {
 
 .toolbar-search {
   position: relative;
-  flex: 0 1 190px;
-  min-width: 145px;
-  max-width: 220px;
+  flex: 0 1 155px;
+  min-width: 110px;
+  max-width: 195px;
 }
 
 .search-glyph {
@@ -424,12 +445,14 @@ body {
 
 .toolbar-search input {
   width: 100%;
+  height: 26px;
+  box-sizing: border-box;
   background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: 5px;
   color: var(--text-primary);
-  padding: 4px 24px 4px 8px;
-  font-size: 12px;
+  padding: 0 24px 0 8px;
+  font-size: 11.5px;
   outline: none;
 }
 
@@ -752,30 +775,68 @@ body.is-resizing-row * {
 
 .torrent-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   text-align: left;
 }
 
 .torrent-table th {
+  box-sizing: border-box;
   background-color: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
   border-right: 1px solid var(--row-border);
-  padding: 5px 10px;
+  padding: 5px 8px;
   font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   position: sticky;
   top: 0;
   z-index: 2;
 }
 
 .torrent-table td {
-  padding: 4px 10px;
+  box-sizing: border-box;
+  padding: 4px 8px;
   border-bottom: 1px solid var(--row-border);
   font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.torrent-table th.align-right,
+.torrent-table td.align-right {
+  text-align: right;
+}
+
+.torrent-table th.align-center,
+.torrent-table td.align-center {
+  text-align: center;
+}
+
+.cell-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.torrent-name-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.cell-name-wrap .tag-chip {
+  margin-left: 0;
+  flex-shrink: 0;
 }
 
 /* Embedded µTorrent-style Status + Progress Bar */
@@ -890,11 +951,14 @@ body.is-resizing-row * {
 .progress-bar-container {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
 }
 
 .progress-track {
-  flex: 1;
+  flex: 1 1 34px;
+  min-width: 30px;
   height: 8px;
   background-color: var(--bg-tertiary);
   border-radius: 4px;
@@ -912,8 +976,9 @@ body.is-resizing-row * {
 }
 
 .progress-text {
+  flex: 0 0 auto;
   font-size: 11px;
-  width: 40px;
+  min-width: 34px;
   text-align: right;
   font-weight: 600;
 }
@@ -2037,14 +2102,17 @@ th.sortable:hover {
 }
 
 .toolbar-select {
+  height: 26px;
+  box-sizing: border-box;
   background-color: var(--bg-tertiary);
   color: var(--text-primary);
   border: 1px solid var(--border-color);
   border-radius: 5px;
-  padding: 4px 7px;
+  padding: 0 6px;
   font-size: 11px;
   cursor: pointer;
   outline: none;
+  flex-shrink: 0;
 }
 
 .toolbar-select:disabled {
@@ -2275,6 +2343,18 @@ th.sortable:hover {
 }
 
 
+@media (max-width: 1180px) {
+  .toolbar-right {
+    flex: 1 1 230px;
+    margin-left: 0;
+  }
+
+  .toolbar-search {
+    flex: 1 1 150px;
+    max-width: none;
+  }
+}
+
 /* Mobile Responsiveness for Android & Small Displays */
 @media (max-width: 768px) {
   .toolbar {
@@ -2354,13 +2434,9 @@ th.sortable:hover {
     display: none;
   }
 
-  .torrent-table th:nth-child(5),
-  .torrent-table td:nth-child(5),
-  .torrent-table th:nth-child(6),
-  .torrent-table td:nth-child(6),
-  .torrent-table th:nth-child(7),
-  .torrent-table td:nth-child(7) {
-    display: none;
+  .torrent-table th,
+  .torrent-table td {
+    padding: 4px 6px;
   }
 
   .details-panel {

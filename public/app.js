@@ -1,23 +1,23 @@
 // Column Definitions (Classic µTorrent default layout: #, Name, Size, Status bar, Down, Up, ETA, Peers)
 const COLUMNS_DEF = {
-  queuePos: { label: "#", width: "4%", defaultVisible: true },
-  name: { label: "Name", width: "25%", defaultVisible: true },
-  size: { label: "Size", width: "8%", defaultVisible: true },
-  remaining: { label: "Remaining", width: "8%", defaultVisible: false },
-  status: { label: "Status", width: "20%", defaultVisible: true },
-  priority: { label: "Priority", width: "7%", defaultVisible: true },
-  progress: { label: "Progress", width: "14%", defaultVisible: false },
-  downloadSpeed: { label: "Down Speed", width: "9%", defaultVisible: true },
-  uploadSpeed: { label: "Up Speed", width: "9%", defaultVisible: true },
-  eta: { label: "ETA", width: "8%", defaultVisible: true },
-  numPeers: { label: "Peers", width: "10%", defaultVisible: true },
-  ratio: { label: "Ratio", width: "6%", defaultVisible: false },
-  limits: { label: "Limits", width: "11%", defaultVisible: false },
-  availability: { label: "Avail.", width: "6%", defaultVisible: false },
-  tag: { label: "Tag", width: "8%", defaultVisible: false },
-  addedAt: { label: "Added", width: "11%", defaultVisible: false },
-  completedAt: { label: "Completed", width: "11%", defaultVisible: false },
-  tracker: { label: "Tracker", width: "12%", defaultVisible: false }
+  queuePos: { label: "#", width: "4%", minPx: 36, weight: 0, align: "center", defaultVisible: true },
+  name: { label: "Name", width: "26%", minPx: 170, weight: 6, align: "left", defaultVisible: true },
+  size: { label: "Size", width: "8%", minPx: 70, weight: 0.3, align: "right", defaultVisible: true },
+  remaining: { label: "Remaining", width: "9%", minPx: 82, weight: 0.3, align: "right", defaultVisible: false },
+  status: { label: "Status", width: "18%", minPx: 114, weight: 1.8, align: "center", defaultVisible: true },
+  priority: { label: "Priority", width: "7%", minPx: 68, weight: 0, align: "center", defaultVisible: true },
+  progress: { label: "Progress", width: "13%", minPx: 92, weight: 0.6, align: "left", defaultVisible: false },
+  downloadSpeed: { label: "Down Speed", width: "9%", minPx: 92, weight: 0.2, align: "right", defaultVisible: true },
+  uploadSpeed: { label: "Up Speed", width: "9%", minPx: 82, weight: 0.2, align: "right", defaultVisible: true },
+  eta: { label: "ETA", width: "8%", minPx: 66, weight: 0.2, align: "right", defaultVisible: true },
+  numPeers: { label: "Peers", width: "7%", minPx: 58, weight: 0.1, align: "right", defaultVisible: true },
+  ratio: { label: "Ratio", width: "6%", minPx: 54, weight: 0, align: "right", defaultVisible: false },
+  limits: { label: "Limits", width: "11%", minPx: 92, weight: 0.3, align: "center", defaultVisible: false },
+  availability: { label: "Avail.", width: "6%", minPx: 58, weight: 0, align: "center", defaultVisible: false },
+  tag: { label: "Tag", width: "8%", minPx: 70, weight: 0.2, align: "left", defaultVisible: false },
+  addedAt: { label: "Added", width: "11%", minPx: 96, weight: 0.2, align: "right", defaultVisible: false },
+  completedAt: { label: "Completed", width: "11%", minPx: 96, weight: 0.2, align: "right", defaultVisible: false },
+  tracker: { label: "Tracker", width: "12%", minPx: 105, weight: 0.8, align: "left", defaultVisible: false }
 };
 
 function getDefaultColumnsConfig() {
@@ -215,6 +215,7 @@ function applyUiPrefs(prefs = {}) {
 }
 
 // Elements
+const torrentTable = document.getElementById("torrent-table");
 const torrentTableHead = document.getElementById("torrent-table-head");
 const torrentList = document.getElementById("torrent-list");
 const columnMenu = document.getElementById("column-menu");
@@ -802,6 +803,54 @@ function getVisibleColumns() {
   return normalizeColumnsConfig(uiPrefs.columns).filter((c) => c.visible && COLUMNS_DEF[c.id]);
 }
 
+function syncTableColumnLayout() {
+  if (!torrentTableHead || !torrentTable) return;
+  const cols = getVisibleColumns();
+  if (cols.length === 0) return;
+  const container = torrentTable.closest(".table-container");
+  const containerWidth = container ? Math.floor(container.clientWidth) : 0;
+  const thList = Array.from(torrentTableHead.querySelectorAll("th[data-col]"));
+  if (thList.length !== cols.length) return;
+
+  if (containerWidth <= 0) {
+    cols.forEach((c, idx) => {
+      thList[idx].style.width = COLUMNS_DEF[c.id].width;
+    });
+    return;
+  }
+
+  const compactScale = containerWidth < 760 ? 0.85 : 1;
+  const mins = cols.map((c) => Math.max(32, Math.round((COLUMNS_DEF[c.id].minPx || 72) * compactScale)));
+  const totalMin = mins.reduce((a, b) => a + b, 0);
+
+  if (containerWidth >= totalMin) {
+    const extra = containerWidth - totalMin;
+    const weights = cols.map((c) => Math.max(0, COLUMNS_DEF[c.id].weight || 0));
+    const totalWeight = weights.reduce((a, b) => a + b, 0);
+    let used = 0;
+    const widths = mins.map((minW, idx) => {
+      if (idx === mins.length - 1) {
+        return Math.max(minW, containerWidth - used);
+      }
+      const share = totalWeight > 0 ? Math.floor((extra * weights[idx]) / totalWeight) : Math.floor(extra / mins.length);
+      const w = minW + share;
+      used += w;
+      return w;
+    });
+    torrentTable.style.width = "100%";
+    torrentTable.style.minWidth = "0px";
+    thList.forEach((th, idx) => {
+      th.style.width = `${widths[idx]}px`;
+    });
+  } else {
+    torrentTable.style.width = `${totalMin}px`;
+    torrentTable.style.minWidth = `${totalMin}px`;
+    thList.forEach((th, idx) => {
+      th.style.width = `${mins[idx]}px`;
+    });
+  }
+}
+
 function renderTableHeader() {
   if (!torrentTableHead) return;
   const cols = getVisibleColumns();
@@ -811,10 +860,12 @@ function renderTableHeader() {
     torrentTableHead.innerHTML = `<tr>${cols
       .map((c) => {
         const def = COLUMNS_DEF[c.id];
-        return `<th class="sortable" data-sort="${c.id}" style="width: ${def.width};">${escapeHtml(def.label)} <span class="sort-arrow"></span></th>`;
+        const alignClass = def.align ? ` align-${def.align}` : "";
+        return `<th class="sortable col-${c.id}${alignClass}" data-sort="${c.id}" data-col="${c.id}">${escapeHtml(def.label)} <span class="sort-arrow"></span></th>`;
       })
       .join("")}</tr>`;
   }
+  syncTableColumnLayout();
   updateSortIndicators();
 }
 
@@ -831,19 +882,22 @@ function updateSortIndicators() {
 }
 
 function renderTorrentCell(t, colId) {
+  const def = COLUMNS_DEF[colId] || {};
+  const alignClass = def.align ? ` align-${def.align}` : "";
+  const cls = `col-${colId}${alignClass}`;
   switch (colId) {
     case "name": {
       const tagBadge = t.tag ? `<span class="tag-chip">${escapeHtml(t.tag)}</span>` : "";
-      return `<td title="${escapeHtml(t.name)}"><strong>${escapeHtml(t.name)}</strong>${tagBadge}</td>`;
+      return `<td class="${cls}" title="${escapeHtml(t.name)}"><div class="cell-name-wrap"><span class="torrent-name-text">${escapeHtml(t.name)}</span>${tagBadge}</div></td>`;
     }
     case "size":
-      return `<td>${formatBytes(t.size)}</td>`;
+      return `<td class="${cls}">${formatBytes(t.size)}</td>`;
     case "remaining":
-      return `<td>${formatBytes(t.remaining)}</td>`;
+      return `<td class="${cls}">${formatBytes(t.remaining)}</td>`;
     case "progress": {
       const pausedClass = t.status === "paused" || t.status === "stopped" || t.status === "queued" ? "paused" : "";
       const barPct = t.status === "checking" && t.verifyProgress > 0 ? t.verifyProgress : t.progress;
-      return `<td>
+      return `<td class="${cls}">
         <div class="progress-bar-container">
           <div class="progress-track">
             <div class="progress-fill ${pausedClass}" style="width: ${barPct}%"></div>
@@ -859,7 +913,7 @@ function renderTorrentCell(t, colId) {
         : t.status === "seeding"
           ? 100
           : Math.max(0, Math.min(100, Number(t.progress ?? 0)));
-      return `<td class="cell-status-bar">
+      return `<td class="${cls} cell-status-bar">
         <div class="ut-status-bar status-${t.status}">
           <div class="ut-status-fill" style="width: ${fillPct}%"></div>
           <span class="ut-status-label">${escapeHtml(statusText)}</span>
@@ -869,14 +923,14 @@ function renderTorrentCell(t, colId) {
     case "priority": {
       const prio = ["high", "low"].includes(t.priority) ? t.priority : "normal";
       const label = prio.charAt(0).toUpperCase() + prio.slice(1);
-      return `<td><span class="prio-badge prio-${prio}">${label}</span></td>`;
+      return `<td class="${cls}"><span class="prio-badge prio-${prio}">${label}</span></td>`;
     }
     case "downloadSpeed":
-      return `<td>${formatSpeed(t.downloadSpeed)}</td>`;
+      return `<td class="${cls}">${formatSpeed(t.downloadSpeed)}</td>`;
     case "uploadSpeed":
-      return `<td>${formatSpeed(t.uploadSpeed)}</td>`;
+      return `<td class="${cls}">${formatSpeed(t.uploadSpeed)}</td>`;
     case "numPeers":
-      return `<td>${t.numPeers}</td>`;
+      return `<td class="${cls}">${t.numPeers}</td>`;
     case "eta": {
       const etaText =
         t.status === "checking"
@@ -890,32 +944,32 @@ function renderTorrentCell(t, colId) {
                 : t.status === "paused"
                   ? "Paused"
                   : formatEta(t.eta);
-      return `<td>${etaText}</td>`;
+      return `<td class="${cls}">${etaText}</td>`;
     }
     case "ratio":
-      return `<td>${(t.ratio ?? 0).toFixed(2)}</td>`;
+      return `<td class="${cls}">${(t.ratio ?? 0).toFixed(2)}</td>`;
     case "limits": {
       const d = t.downloadLimit > 0 ? formatLimitKbps(t.downloadLimit) : "\u221E";
       const u = t.uploadLimit > 0 ? formatLimitKbps(t.uploadLimit) : "\u221E";
-      return `<td>${d} / ${u}</td>`;
+      return `<td class="${cls}">${d} / ${u}</td>`;
     }
     case "availability": {
       const h = getHealthInfo(t);
       const val = typeof t.availability === "number" ? t.availability.toFixed(2) : "-";
-      return `<td>${h.cls ? `<span class="health-pill ${h.cls}">${val}</span>` : val}</td>`;
+      return `<td class="${cls}">${h.cls ? `<span class="health-pill ${h.cls}">${val}</span>` : val}</td>`;
     }
     case "tag":
-      return `<td>${t.tag ? `<span class="tag-chip">${escapeHtml(t.tag)}</span>` : "-"}</td>`;
+      return `<td class="${cls}">${t.tag ? `<span class="tag-chip">${escapeHtml(t.tag)}</span>` : "-"}</td>`;
     case "queuePos":
-      return `<td>${t.queuePosition ? t.queuePosition : ""}</td>`;
+      return `<td class="${cls}">${t.queuePosition ? t.queuePosition : ""}</td>`;
     case "addedAt":
-      return `<td>${escapeHtml(formatTimestamp(t.addedAt))}</td>`;
+      return `<td class="${cls}">${escapeHtml(formatTimestamp(t.addedAt))}</td>`;
     case "completedAt":
-      return `<td>${escapeHtml(formatTimestamp(t.completedAt))}</td>`;
+      return `<td class="${cls}">${escapeHtml(formatTimestamp(t.completedAt))}</td>`;
     case "tracker":
-      return `<td title="${escapeHtml(t.primaryTracker || "")}">${escapeHtml(t.primaryTracker || "-")}</td>`;
+      return `<td class="${cls}" title="${escapeHtml(t.primaryTracker || "")}">${escapeHtml(t.primaryTracker || "-")}</td>`;
     default:
-      return "<td>-</td>";
+      return `<td class="${cls}">-</td>`;
   }
 }
 
@@ -4172,6 +4226,14 @@ if (systemThemeMedia) {
 
 // Init
 initPanelResizers();
+if (typeof ResizeObserver === "function") {
+  const tableContainerEl = torrentTable?.closest(".table-container");
+  if (tableContainerEl) {
+    const ro = new ResizeObserver(() => syncTableColumnLayout());
+    ro.observe(tableContainerEl);
+  }
+}
+window.addEventListener("resize", syncTableColumnLayout);
 applyUiPrefs(uiPrefs);
 fetchInitialSettings().then(() => {
   claimPendingTorrentPrompts();
