@@ -753,6 +753,8 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
         logs: entries,
         updateState: updateManager.getState(),
         limits: torrentManager.getEffectiveLimits(),
+        preventSleep: torrentManager.settings.preventSleep || "downloading",
+        sleepPrevented: torrentManager.isSleepPrevented(),
         pendingPromptCount: pendingIncomingPrompts.length
       }));
     }
@@ -779,6 +781,8 @@ export function createServer(torrentManager, port = 3456, onOpenWindowRequest = 
       schedulerActive: torrentManager.isSchedulerActive(),
       limits: torrentManager.getEffectiveLimits(),
       onCompleteAction: torrentManager.settings.onCompleteAction || "none",
+      preventSleep: torrentManager.settings.preventSleep || "downloading",
+      sleepPrevented: torrentManager.isSleepPrevented(),
       pendingPowerAction: torrentManager.getPendingPowerAction()
     };
     if (logSig !== lastBroadcastLogSig) {

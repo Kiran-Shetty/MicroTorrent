@@ -246,6 +246,8 @@ const statusSchedulerPill = document.getElementById("status-scheduler-pill");
 const statusSchedulerBadge = document.getElementById("status-scheduler-badge");
 const statusCompletePill = document.getElementById("status-complete-pill");
 const statusCompleteBadge = document.getElementById("status-complete-badge");
+const statusSleepPill = document.getElementById("status-sleep-pill");
+const statusSleepBadge = document.getElementById("status-sleep-badge");
 const completionBanner = document.getElementById("completion-banner");
 const completionBannerMsg = document.getElementById("completion-banner-msg");
 const btnPowerNow = document.getElementById("btn-power-now");
@@ -422,6 +424,26 @@ function updateOnCompleteIndicator(action) {
   statusCompleteBadge.style.color = ["shutdown", "restart", "hibernate", "sleep"].includes(action)
     ? "var(--accent-yellow)"
     : "var(--accent-blue)";
+}
+
+function updatePreventSleepIndicator(mode, prevented) {
+  if (!statusSleepPill || !statusSleepBadge) return;
+  const resolvedMode = mode || "downloading";
+  if (resolvedMode === "off") {
+    statusSleepPill.style.display = "none";
+    return;
+  }
+  statusSleepPill.style.display = "inline-flex";
+  const isActive = Boolean(prevented);
+  statusSleepBadge.textContent = isActive ? "Active" : "Idle";
+  statusSleepBadge.style.color = isActive ? "var(--accent-green)" : "var(--text-secondary)";
+  const modeDesc =
+    resolvedMode === "always"
+      ? "Always while running"
+      : resolvedMode === "active"
+        ? "While downloading or seeding"
+        : "While downloading";
+  statusSleepPill.title = `Prevent System Sleep (${modeDesc}) — ${isActive ? "Currently keeping system awake" : "Standby ready"}`;
 }
 
 function renderPowerCountdownBanner(pending) {
@@ -618,6 +640,9 @@ function setupWebSocket() {
         setDevLogsState(data, data.logs || []);
         if (data.updateState) applyUpdateState(data.updateState);
         if (data.limits) applyGlobalLimitsState(data.limits);
+        if (typeof data.preventSleep === "string" || typeof data.sleepPrevented === "boolean") {
+          updatePreventSleepIndicator(data.preventSleep || serverSettings?.preventSleep || "downloading", data.sleepPrevented);
+        }
         if (Number(data.pendingPromptCount) > 0) {
           claimPendingTorrentPrompts();
         }
@@ -633,6 +658,9 @@ function setupWebSocket() {
         }
         if (typeof data.onCompleteAction === "string") {
           updateOnCompleteIndicator(data.onCompleteAction);
+        }
+        if (typeof data.preventSleep === "string" || typeof data.sleepPrevented === "boolean") {
+          updatePreventSleepIndicator(data.preventSleep || serverSettings?.preventSleep || "downloading", data.sleepPrevented);
         }
         if ("pendingPowerAction" in data) {
           renderPowerCountdownBanner(data.pendingPowerAction);
@@ -734,6 +762,7 @@ async function fetchInitialSettings() {
         });
         updateSchedulerIndicator(Boolean(data.schedulerActive));
         updateOnCompleteIndicator(data.onCompleteAction || "none");
+        updatePreventSleepIndicator(data.preventSleep || "downloading", Boolean(data.sleepPrevented));
         renderTableHeader();
       }
     } catch {}
@@ -3348,6 +3377,7 @@ const settingsSchedulerDaysEl = document.getElementById("settings-scheduler-days
 const settingsMultiNetwork = document.getElementById("settings-multi-network");
 const settingsAutoStopSeeding = document.getElementById("settings-auto-stop-seeding");
 const settingsNotificationsEnabled = document.getElementById("settings-notifications-enabled");
+const settingsPreventSleep = document.getElementById("settings-prevent-sleep");
 const settingsOnCompleteAction = document.getElementById("settings-on-complete-action");
 const settingsInterfacesList = document.getElementById("settings-interfaces-list");
 const settingsColumnsList = document.getElementById("settings-columns-list");
@@ -3721,6 +3751,9 @@ async function openSettingsModal(initialTab = "general") {
     if (settingsAutoCheckUpdates) {
       settingsAutoCheckUpdates.checked = data.autoCheckUpdates !== false;
     }
+    if (settingsPreventSleep) {
+      settingsPreventSleep.value = data.preventSleep || "downloading";
+    }
     settingsOnCompleteAction.value = data.onCompleteAction || "none";
 
     const ui = data.ui || uiPrefs;
@@ -3780,6 +3813,9 @@ if (statusSchedulerPill) {
 }
 if (statusCompletePill) {
   statusCompletePill.addEventListener("click", () => openSettingsModal("automation"));
+}
+if (statusSleepPill) {
+  statusSleepPill.addEventListener("click", () => openSettingsModal("automation"));
 }
 if (statusUpdatePill) {
   statusUpdatePill.addEventListener("click", () => openSettingsModal("updates"));
@@ -3881,6 +3917,7 @@ document.getElementById("modal-settings-save").addEventListener("click", async (
   const notificationsEnabled = settingsNotificationsEnabled.checked;
   const autoCheckUpdates = settingsAutoCheckUpdates ? settingsAutoCheckUpdates.checked : true;
   const autoStopOnComplete = settingsAutoStopSeeding ? settingsAutoStopSeeding.checked : false;
+  const preventSleep = settingsPreventSleep ? settingsPreventSleep.value : "downloading";
   const onCompleteAction = settingsOnCompleteAction.value || "none";
 
   const scheduler = {
@@ -3933,6 +3970,7 @@ document.getElementById("modal-settings-save").addEventListener("click", async (
         loggingLevel: loggingLevelPayload,
         notificationsEnabled,
         autoCheckUpdates,
+        preventSleep,
         onCompleteAction,
         ui
       })
@@ -3955,6 +3993,7 @@ document.getElementById("modal-settings-save").addEventListener("click", async (
       renderLogsTab(false);
       updateSchedulerIndicator(Boolean(serverSettings.schedulerActive));
       updateOnCompleteIndicator(serverSettings.onCompleteAction || "none");
+      updatePreventSleepIndicator(serverSettings.preventSleep || "downloading", Boolean(serverSettings.sleepPrevented));
       modalSettings.classList.remove("active");
       render();
       fetchNetwork();

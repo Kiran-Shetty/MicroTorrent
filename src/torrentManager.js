@@ -12,6 +12,7 @@ import { openPathInExplorer } from "./platformHelpers.js";
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VALID_COMPLETE_ACTIONS = ["none", "pause-seeding", "exit", "lock", "sleep", "hibernate", "restart", "shutdown"];
+const VALID_PREVENT_SLEEP_MODES = ["off", "downloading", "active", "always"];
 const DELAYED_COMPLETE_ACTIONS = new Set(["exit", "lock", "sleep", "hibernate", "restart", "shutdown"]);
 const COMPLETE_ACTION_LABELS = {
   exit: "Exiting MicroTorrent",
@@ -97,7 +98,9 @@ export class TorrentManager {
     this.onTorrentComplete = typeof options.onTorrentComplete === "function" ? options.onTorrentComplete : null;
     this.onAllComplete = typeof options.onAllComplete === "function" ? options.onAllComplete : null;
     this.onAllCompleteScheduled = typeof options.onAllCompleteScheduled === "function" ? options.onAllCompleteScheduled : null;
+    this.onPreventSleepChange = typeof options.onPreventSleepChange === "function" ? options.onPreventSleepChange : null;
     this.openPathHandler = typeof options.openPathHandler === "function" ? options.openPathHandler : openPathInExplorer;
+    this._sleepPrevented = false;
     this._completeGraceMs = Number.isFinite(Number(options.completeGraceMs)) && Number(options.completeGraceMs) >= 0
       ? Number(options.completeGraceMs)
       : 15000;
@@ -112,6 +115,7 @@ export class TorrentManager {
       seedRatioLimit: -1, // -1 = unlimited
       autoStopOnComplete: false,
       onCompleteAction: "none", // none | pause-seeding | exit | lock | sleep | hibernate | restart | shutdown
+      preventSleep: "downloading", // off | downloading | active | always
       autoTagSubfolder: false,
       showAddDialog: true,
       notificationsEnabled: true,
@@ -221,6 +225,7 @@ export class TorrentManager {
     }
 
     this.loadSession();
+    this._syncSleepPrevention();
 
     this._lifecycleTimer = setInterval(() => {
       this.applyBandwidthSchedule();
@@ -952,6 +957,9 @@ export class TorrentManager {
         if (!VALID_COMPLETE_ACTIONS.includes(this.settings.onCompleteAction)) {
           this.settings.onCompleteAction = "none";
         }
+        if (!VALID_PREVENT_SLEEP_MODES.includes(this.settings.preventSleep)) {
+          this.settings.preventSleep = "downloading";
+        }
         this.settings.loggingEnabled = typeof parsed.loggingEnabled === "boolean"
           ? parsed.loggingEnabled
           : Boolean(this.logger.enabled);
@@ -993,6 +1001,7 @@ export class TorrentManager {
     seedRatioLimit,
     autoStopOnComplete,
     onCompleteAction,
+    preventSleep,
     autoTagSubfolder,
     showAddDialog,
     notificationsEnabled,
@@ -1086,6 +1095,9 @@ export class TorrentManager {
       }
       this.settings.onCompleteAction = onCompleteAction;
     }
+    if (typeof preventSleep === "string" && VALID_PREVENT_SLEEP_MODES.includes(preventSleep)) {
+      this.settings.preventSleep = preventSleep;
+    }
     if (typeof autoTagSubfolder === "boolean") {
       this.settings.autoTagSubfolder = autoTagSubfolder;
     }
@@ -1170,6 +1182,7 @@ export class TorrentManager {
         this.scanWatchFolder().catch(() => {});
       }
     }
+    this._syncSleepPrevention();
   }
 
   getNetworkSnapshot() {
@@ -1186,8 +1199,55 @@ export class TorrentManager {
       downloadDir: this.downloadDir,
       defaultDownloadDir: this.defaultDownloadDir,
       schedulerActive: this._schedulerActive,
+      sleepPrevented: this._sleepPrevented,
       logFile: this.logger.logFile || ""
     };
+  }
+
+  shouldPreventSleep() {
+    const mode = this.settings.preventSleep || "downloading";
+    if (mode === "off") return false;
+    if (mode === "always") return true;
+    const list = this.client?.torrents || [];
+    if (mode === "downloading") {
+      return list.some(
+        (t) =>
+          !t.destroyed &&
+          !this._isPreviewTorrent(t) &&
+          !t.done &&
+          !this.stoppedTorrents.has(t.infoHash) &&
+          (!this.pausedTorrents.has(t.infoHash) || this.queuedTorrents.has(t.infoHash))
+      );
+    }
+    // mode === "active" (downloading or seeding)
+    return list.some(
+      (t) =>
+        !t.destroyed &&
+        !this._isPreviewTorrent(t) &&
+        !this.stoppedTorrents.has(t.infoHash) &&
+        (!this.pausedTorrents.has(t.infoHash) || this.queuedTorrents.has(t.infoHash))
+    );
+  }
+
+  isSleepPrevented() {
+    return this._sleepPrevented;
+  }
+
+  _syncSleepPrevention(forceDisable = false) {
+    const next = forceDisable ? false : this.shouldPreventSleep();
+    if (next !== this._sleepPrevented) {
+      this._sleepPrevented = next;
+      this.logger.info(
+        "Power",
+        `System sleep prevention ${next ? "activated" : "released"} (mode=${this.settings.preventSleep || "downloading"})`
+      );
+      try {
+        this.onPreventSleepChange?.(next, this.settings.preventSleep || "downloading");
+      } catch (err) {
+        this.logger.warn("Power", `Sleep blocker callback failed: ${err?.message || err}`);
+      }
+    }
+    return this._sleepPrevented;
   }
 
   _sanitizeTag(tag) {
@@ -2648,6 +2708,7 @@ export class TorrentManager {
     if (changed) {
       this.saveSession();
     }
+    this._syncSleepPrevention();
   }
 
   async setTorrentTag(infoHash, tag) {
@@ -3385,12 +3446,14 @@ export class TorrentManager {
     if (action !== "lock") {
       await this.stopAll().catch(() => {});
     }
+    this._syncSleepPrevention(true);
     this.saveSession();
     this.onAllComplete?.(action);
     return true;
   }
 
   destroy() {
+    this._syncSleepPrevention(true);
     if (this.lanDiscovery) {
       this.lanDiscovery.destroy();
     }

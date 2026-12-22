@@ -448,6 +448,9 @@
         <button id="status-complete-pill" class="status-pill-btn" style="display:none;" title="Click to configure post-download action">
           On Complete: <strong id="status-complete-badge">Off</strong>
         </button>
+        <button id="status-sleep-pill" class="status-pill-btn" style="display:none;" title="System sleep prevention — click to configure">
+          Awake: <strong id="status-sleep-badge">Idle</strong>
+        </button>
         <button id="status-scheduler-pill" class="status-pill-btn" style="display:none;" title="Click to configure Bandwidth Scheduler">
           Schedule: <strong id="status-scheduler-badge">Normal</strong>
         </button>
@@ -1057,6 +1060,17 @@
             <input type="checkbox" id="settings-notifications-enabled" checked>
             <strong>Show Desktop Notification when a download completes</strong>
           </label>
+
+          <label for="settings-prevent-sleep"><strong>Prevent System Sleep:</strong></label>
+          <select id="settings-prevent-sleep" class="settings-input" style="margin-bottom: 6px;">
+            <option value="downloading">While downloading (keep awake until downloads finish)</option>
+            <option value="active">While downloading or seeding</option>
+            <option value="always">Always while MicroTorrent is open</option>
+            <option value="off">Off (allow system sleep)</option>
+          </select>
+          <div class="settings-hint" style="margin-bottom: 14px;">
+            Uses OS power assertions so active transfers finish uninterrupted even if the display turns off. Released automatically before Sleep/Hibernate actions below.
+          </div>
 
           <label for="settings-on-complete-action"><strong>When All Downloads Complete:</strong></label>
           <select id="settings-on-complete-action" class="settings-input" style="margin-bottom: 8px;">

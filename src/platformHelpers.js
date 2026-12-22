@@ -260,6 +260,96 @@ export function sleepSystem() {
 }
 
 /**
+ * Creates a cross-platform sleep-prevention controller (for standalone Node daemon mode).
+ * Keeps the system awake while active without preventing display turn-off, and releases cleanly.
+ */
+export function createSystemSleepBlocker() {
+  let active = false;
+  let child = null;
+
+  const stopChild = () => {
+    const proc = child;
+    child = null;
+    if (!proc) return;
+    try {
+      proc.stdin?.end?.();
+    } catch {}
+    const killTimer = setTimeout(() => {
+      try {
+        if (!proc.killed) proc.kill();
+      } catch {}
+    }, 500);
+    killTimer.unref?.();
+    proc.once?.("exit", () => clearTimeout(killTimer));
+  };
+
+  const startChild = () => {
+    stopChild();
+    try {
+      if (process.platform === "win32") {
+        const psScript = [
+          "$code = '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'",
+          "$pwr = Add-Type -MemberDefinition $code -Name 'SleepBlock' -Namespace 'MicroTorrentWin32' -PassThru",
+          "$pwr::SetThreadExecutionState([uint32]0x80000001) | Out-Null",
+          "try { [Console]::In.ReadLine() | Out-Null } catch {}",
+          "$pwr::SetThreadExecutionState([uint32]0x80000000) | Out-Null"
+        ].join("; ");
+        child = spawn(
+          "powershell.exe",
+          ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", psScript],
+          { windowsHide: true, stdio: ["pipe", "ignore", "ignore"] }
+        );
+      } else if (process.platform === "darwin") {
+        child = spawn(
+          "caffeinate",
+          ["-i", "-s", "-w", String(process.pid)],
+          { stdio: ["ignore", "ignore", "ignore"] }
+        );
+      } else if (process.platform === "linux") {
+        child = spawn(
+          "systemd-inhibit",
+          ["--what=sleep:idle", "--who=MicroTorrent", "--why=Active torrent transfers", "--mode=block", "cat"],
+          { stdio: ["pipe", "ignore", "ignore"] }
+        );
+      }
+      if (child) {
+        const launched = child;
+        launched.on("error", () => {
+          if (child === launched) child = null;
+        });
+        launched.on("exit", () => {
+          if (child === launched) child = null;
+        });
+        launched.unref?.();
+      }
+    } catch {
+      child = null;
+    }
+  };
+
+  return {
+    setEnabled(enabled) {
+      const next = Boolean(enabled);
+      if (next === active) return active;
+      active = next;
+      if (active) {
+        startChild();
+      } else {
+        stopChild();
+      }
+      return active;
+    },
+    isActive() {
+      return active;
+    },
+    destroy() {
+      active = false;
+      stopChild();
+    }
+  };
+}
+
+/**
  * Opens a file or folder in the OS file manager (Explorer, Finder, or xdg-open).
  */
 export function openPathInExplorer(targetPath) {

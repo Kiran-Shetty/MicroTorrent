@@ -1,5 +1,5 @@
 import electron from "electron";
-const { app, BrowserWindow, Tray, Menu, dialog, shell, Notification, nativeImage, nativeTheme, session } = electron;
+const { app, BrowserWindow, Tray, Menu, dialog, shell, Notification, nativeImage, nativeTheme, session, powerSaveBlocker } = electron;
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -51,7 +51,25 @@ let appLogger = null;
 let serverUrl = "";
 let isQuitting = false;
 let currentUiTheme = "system";
+let sleepBlockerId = null;
 const pendingInitialSources = [];
+
+function syncElectronSleepBlocker(active) {
+  try {
+    if (active) {
+      if (sleepBlockerId === null || !powerSaveBlocker.isStarted(sleepBlockerId)) {
+        sleepBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+      }
+    } else if (sleepBlockerId !== null) {
+      if (powerSaveBlocker.isStarted(sleepBlockerId)) {
+        powerSaveBlocker.stop(sleepBlockerId);
+      }
+      sleepBlockerId = null;
+    }
+  } catch (err) {
+    appLogger?.warn("Power", `powerSaveBlocker update failed: ${err.message}`);
+  }
+}
 
 function resolveElectronBgColor(uiTheme = currentUiTheme) {
   if (uiTheme === "midnight") return "#090a0d";
@@ -355,8 +373,12 @@ if (gotSingleLock) {
           triggerPowerAction(action, logPowerErr);
           setTimeout(() => app.quit(), 400).unref?.();
         }
+      },
+      onPreventSleepChange(active) {
+        syncElectronSleepBlocker(active);
       }
     });
+    syncElectronSleepBlocker(torrentManager.isSleepPrevented());
 
     updateManager = new UpdateManager({
       currentVersion: app.getVersion(),
@@ -451,6 +473,7 @@ if (gotSingleLock) {
     if (torrentManager) {
       torrentManager.destroy();
     }
+    syncElectronSleepBlocker(false);
     if (server) {
       server.closeAllConnections?.();
       server.close();

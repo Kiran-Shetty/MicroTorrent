@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import SysTray from "systray2";
 import { TorrentManager } from "./torrentManager.js";
 import { createServer } from "./server.js";
-import { showDesktopNotification, triggerPowerAction, openUrlInBrowser } from "./platformHelpers.js";
+import { showDesktopNotification, triggerPowerAction, openUrlInBrowser, createSystemSleepBlocker } from "./platformHelpers.js";
 import { AppLogger, detectDevMode } from "./logger.js";
 import { UpdateManager } from "./updater.js";
 
@@ -93,6 +93,8 @@ process.on("uncaughtException", (err) => {
   appLogger.error("Uncaught Exception", err?.stack || err?.message || String(err), { alwaysConsole: true });
 });
 
+const sleepBlocker = createSystemSleepBlocker();
+
 // Start Main Daemon Instance
 const torrentManager = new TorrentManager({
   logger: appLogger,
@@ -122,8 +124,12 @@ const torrentManager = new TorrentManager({
       triggerPowerAction(action, logPowerErr);
       setTimeout(() => cleanup(), 400).unref?.();
     }
+  },
+  onPreventSleepChange(active) {
+    sleepBlocker.setEnabled(active);
   }
 });
+sleepBlocker.setEnabled(torrentManager.isSleepPrevented());
 
 function launchDesktopWindow() {
   openUrlInBrowser(`http://127.0.0.1:${PORT}`);
@@ -300,6 +306,7 @@ function cleanup() {
     } catch {}
   }
   torrentManager.destroy();
+  sleepBlocker.destroy();
   const forceExit = setTimeout(() => process.exit(0), 2000);
   forceExit.unref?.();
   server.closeAllConnections?.();
